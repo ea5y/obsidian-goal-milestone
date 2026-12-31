@@ -1,6 +1,6 @@
 {
   "name": "obsidian-goal-milestone",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "目标里程碑 — Obsidian 插件：管理短期目标与里程碑",
   "scripts": {

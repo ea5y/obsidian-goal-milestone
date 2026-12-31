@@ -1054,11 +1054,11 @@ class GoalView extends ItemView {
     });
     const hint = assocRow.createSpan({
       cls: "goal-happy-assoc-hint",
-      text: "回车即记 · 不关联也行",
+      text: "回车即庆祝 · 不关联也行",
     });
     const addBtn = assocRow.createEl("button", {
       cls: "goal-happy-submit",
-      text: "记下",
+      text: "庆祝",
       attr: { type: "button" },
     });
     const syncSubmit = () => {
@@ -1420,7 +1420,7 @@ class GoalView extends ItemView {
       });
       const okBtn = row.createEl("button", {
         cls: "goal-add-btn goal-happy-prompt-ok",
-        text: "记下",
+        text: "庆祝",
         attr: { type: "button" },
       });
       box.createDiv({
@@ -1506,7 +1506,7 @@ class GoalView extends ItemView {
       const celebrateRow = fold.createDiv({ cls: "goal-happy-inline-row" });
       const celebrateInput = celebrateRow.createEl("input", {
         cls: "goal-add-input",
-        attr: { type: "text", placeholder: "一句话记下，回车即可…", "aria-label": "值得庆祝的事" },
+        attr: { type: "text", placeholder: "一句话，回车即庆祝…", "aria-label": "值得庆祝的事" },
       });
       celebrateInput.value = celebrateDraft.text;
       celebrateInput.addEventListener("input", () => {
@@ -1514,7 +1514,7 @@ class GoalView extends ItemView {
       });
       const celebrateSaveBtn = celebrateRow.createEl("button", {
         cls: "goal-add-btn",
-        text: "记下",
+        text: "庆祝",
         attr: { type: "button" },
       });
       const closeCelebrate = () => {
@@ -1551,7 +1551,7 @@ class GoalView extends ItemView {
       });
       fold.createDiv({
         cls: "goal-happy-inline-hint",
-        text: "回车记下 · 默认今天 · 自动关联这个目标",
+        text: "回车即庆祝 · 默认今天 · 自动关联这个目标",
       });
       if (celebrateDraft.focus) {
         celebrateDraft.focus = false;
@@ -1939,7 +1939,7 @@ class GoalMilestonePlugin extends Plugin {
   async openHappyFile() {
     const file = this.app.vault.getAbstractFileByPath(this.happyFilePath());
     if (!(file instanceof TFile)) {
-      new Notice("还没有「庆祝一下」文件，先记下第一条吧。");
+      new Notice("还没有「庆祝一下」文件，先庆祝第一条吧。");
       return;
     }
     const leaf = this.app.workspace.getLeaf(false);
