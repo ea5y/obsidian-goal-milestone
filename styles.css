@@ -48,9 +48,9 @@
   flex-shrink: 0;
 }
 
-.goal-ghost-btn,
-.goal-new-btn,
-.goal-add-btn {
+body .goal-ghost-btn,
+body .goal-new-btn,
+body .goal-add-btn {
   font-size: 0.8em;
   line-height: 1.5;
   height: auto;
@@ -61,30 +61,30 @@
   white-space: nowrap;
 }
 
-.goal-ghost-btn {
+body .goal-ghost-btn {
   border: 1px solid var(--background-modifier-border);
   background: transparent;
   color: var(--text-muted);
 }
 
-.goal-ghost-btn:hover {
+body .goal-ghost-btn:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.goal-ghost-btn.is-active {
+body .goal-ghost-btn.is-active {
   color: var(--interactive-accent);
   border-color: var(--interactive-accent);
 }
 
-.goal-new-btn {
+body .goal-new-btn {
   border: none;
   background: var(--interactive-accent);
   color: var(--text-on-accent);
   font-weight: 600;
 }
 
-.goal-new-btn:hover {
+body .goal-new-btn:hover {
   background: var(--interactive-accent-hover);
 }
 
@@ -169,7 +169,7 @@
   gap: 6px;
 }
 
-.goal-menu {
+body .goal-menu {
   flex-shrink: 0;
   height: auto;
   padding: 2px 4px;
@@ -180,7 +180,7 @@
   cursor: pointer;
 }
 
-.goal-menu:hover {
+body .goal-menu:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
@@ -364,7 +364,8 @@
 
 .goal-add-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 6px;
   margin-top: 2px;
 }
@@ -382,12 +383,13 @@
 }
 
 .goal-add-input {
-  flex: 1;
-  min-width: 120px;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .goal-add-date {
-  width: 128px;
+  flex: 0 0 116px;
+  width: 116px;
 }
 
 .goal-add-input:focus,
@@ -396,7 +398,7 @@
   outline: none;
 }
 
-.goal-add-btn {
+body .goal-add-btn {
   border: none;
   background: var(--interactive-accent);
   color: var(--text-on-accent);
@@ -404,11 +406,11 @@
   padding: 5px 12px;
 }
 
-.goal-add-btn:hover {
+body .goal-add-btn:hover {
   background: var(--interactive-accent-hover);
 }
 
-.goal-add-btn:disabled {
+body .goal-add-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -466,7 +468,7 @@
   gap: 8px;
 }
 
-.goal-modal-btn {
+body .goal-modal-btn {
   padding: 6px 16px;
   border-radius: 6px;
   border: 1px solid var(--background-modifier-border);
@@ -477,22 +479,22 @@
   box-shadow: none;
 }
 
-.goal-modal-btn:hover {
+body .goal-modal-btn:hover {
   background: var(--background-modifier-hover);
 }
 
-.goal-modal-btn.is-primary {
+body .goal-modal-btn.is-primary {
   border: none;
   background: var(--interactive-accent);
   color: var(--text-on-accent);
   font-weight: 600;
 }
 
-.goal-modal-btn.is-primary:hover {
+body .goal-modal-btn.is-primary:hover {
   background: var(--interactive-accent-hover);
 }
 
-.goal-modal-btn:disabled {
+body .goal-modal-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -504,14 +506,14 @@
   line-height: 1.6;
 }
 
-.goal-modal-btn.is-danger {
+body .goal-modal-btn.is-danger {
   border: none;
   background: var(--color-red);
   color: var(--text-on-accent);
   font-weight: 600;
 }
 
-.goal-modal-btn.is-danger:hover {
+body .goal-modal-btn.is-danger:hover {
   filter: brightness(0.92);
 }
 
@@ -537,7 +539,7 @@
   gap: 2px;
 }
 
-.goal-tab {
+body .goal-tab {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -554,12 +556,12 @@
   white-space: nowrap;
 }
 
-.goal-tab:hover {
+body .goal-tab:hover {
   color: var(--text-normal);
   background: var(--background-modifier-hover);
 }
 
-.goal-tab.is-active {
+body .goal-tab.is-active {
   background: var(--background-primary);
   border-color: var(--background-modifier-border);
   color: var(--text-normal);
@@ -590,11 +592,11 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .goal-happy-input {
-  flex: 1 1 150px;
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -661,7 +663,7 @@
   align-items: center;
 }
 
-.goal-happy-del {
+body .goal-happy-del {
   border: none;
   background: transparent;
   box-shadow: none;
@@ -674,12 +676,12 @@
   opacity: 0.55;
 }
 
-.goal-happy-row:hover .goal-happy-del,
-.goal-happy-del:hover {
+body .goal-happy-row:hover .goal-happy-del,
+body .goal-happy-del:hover {
   opacity: 1;
 }
 
-.goal-happy-del:hover {
+body .goal-happy-del:hover {
   color: var(--color-red);
   background: transparent;
 }
@@ -698,8 +700,8 @@
   min-width: 0;
 }
 
-.goal-happy-save,
-.goal-happy-cancel {
+body .goal-happy-save,
+body .goal-happy-cancel {
   flex: none;
   font-size: 0.78em;
   line-height: 1.5;
@@ -713,8 +715,8 @@
   cursor: pointer;
 }
 
-.goal-happy-save:hover,
-.goal-happy-cancel:hover {
+body .goal-happy-save:hover,
+body .goal-happy-cancel:hover {
   background: var(--background-modifier-hover);
 }
 
@@ -751,7 +753,7 @@
   color: var(--text-faint);
 }
 
-.goal-happy-submit {
+body .goal-happy-submit {
   margin-left: auto;
   flex: none;
   height: auto;
@@ -768,16 +770,16 @@
   white-space: nowrap;
 }
 
-.goal-happy-submit:hover {
+body .goal-happy-submit:hover {
   background: var(--background-modifier-hover);
 }
 
-.goal-happy-submit:disabled {
+body .goal-happy-submit:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.goal-target-pill {
+body .goal-target-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -797,7 +799,7 @@
   text-overflow: ellipsis;
 }
 
-.goal-target-pill:hover {
+body .goal-target-pill:hover {
   background: var(--background-modifier-hover);
 }
 
@@ -835,7 +837,7 @@
   margin-right: 2px;
 }
 
-.goal-happy-chip {
+body .goal-happy-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -852,12 +854,12 @@
   white-space: nowrap;
 }
 
-.goal-happy-chip:hover {
+body .goal-happy-chip:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.goal-happy-chip.is-active {
+body .goal-happy-chip.is-active {
   background: var(--background-primary);
   border-color: var(--background-modifier-border);
   color: var(--text-normal);
@@ -977,13 +979,13 @@
   min-width: 0;
 }
 
-.goal-happy-prompt-ok {
+body .goal-happy-prompt-ok {
   border: 1px solid rgba(var(--color-green-rgb, 8, 185, 78), 0.55);
   background: transparent;
   color: var(--color-green, #0a8f3c);
 }
 
-.goal-happy-prompt-ok:hover {
+body .goal-happy-prompt-ok:hover {
   background: rgba(var(--color-green-rgb, 8, 185, 78), 0.14);
 }
 
@@ -1009,7 +1011,7 @@
   gap: 6px;
 }
 
-.goal-happy-fold-toggle {
+body .goal-happy-fold-toggle {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1029,7 +1031,7 @@
   text-align: left;
 }
 
-.goal-happy-fold-toggle:hover {
+body .goal-happy-fold-toggle:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
@@ -1051,7 +1053,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.goal-happy-fold-add {
+body .goal-happy-fold-add {
   flex: none;
   height: auto;
   padding: 2px 6px;
@@ -1066,7 +1068,7 @@
   white-space: nowrap;
 }
 
-.goal-happy-fold-add:hover {
+body .goal-happy-fold-add:hover {
   background: var(--background-modifier-hover);
 }
 
@@ -1076,7 +1078,7 @@
   gap: 0;
 }
 
-.goal-happy-fold-row {
+body .goal-happy-fold-row {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -1094,7 +1096,7 @@
   line-height: 1.5;
 }
 
-.goal-happy-fold-row:hover {
+body .goal-happy-fold-row:hover {
   background: var(--background-modifier-hover);
 }
 
