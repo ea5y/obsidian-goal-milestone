@@ -359,3 +359,103 @@ test("shortDate / diffDays / localDate", () => {
   assert.equal(m.diffDays("2027-01-01", "2026-12-31"), -1);
   assert.match(m.localDate(), /^\d{4}-\d{2}-\d{2}$/);
 });
+
+test("parseHappyLine / formatHappyLine", () => {
+  assert.deepEqual(m.parseHappyLine("- 2026-12-31 · 封面点击率首次超过 10%"), {
+    date: "2026-12-31",
+    text: "封面点击率首次超过 10%",
+  });
+  /* date + space, other separators, '*' bullets are fine */
+  assert.deepEqual(m.parseHappyLine("* 2026-12-30 第一期剪完"), {
+    date: "2026-12-30",
+    text: "第一期剪完",
+  });
+  assert.deepEqual(m.parseHappyLine("- 2026-12-29：晚霞很好看"), {
+    date: "2026-12-29",
+    text: "晚霞很好看",
+  });
+  /* no date → kept as plain text */
+  assert.deepEqual(m.parseHappyLine("- 今天终于开口录了第一条"), {
+    date: "",
+    text: "今天终于开口录了第一条",
+  });
+  /* non-entries */
+  assert.equal(m.parseHappyLine("# 值得高兴的事"), null);
+  assert.equal(m.parseHappyLine("随便一段话"), null);
+  assert.equal(m.parseHappyLine("- [ ] 这是任务不是高兴的事"), null);
+  assert.equal(m.parseHappyLine("-   "), null);
+
+  assert.equal(
+    m.formatHappyLine({ date: "2026-12-31", text: "  封面点击率超过   10% " }),
+    "- 2026-12-31 · 封面点击率超过 10%"
+  );
+  assert.equal(m.formatHappyLine({ date: "", text: "没有日期" }), "- 没有日期");
+  assert.equal(m.formatHappyLine({ date: "不是日期", text: "x" }), "- x");
+});
+
+test("extractHappyEntries + sortHappyEntries", () => {
+  const content = [
+    "# 值得高兴的事",
+    "",
+    "已经发生、值得高兴的瞬间，一行一件。",
+    "",
+    "- 2026-12-28 · 第一件",
+    "- 2026-12-30 · 第二件",
+    "- 2026-12-30 · 第三件（同一天后写的）",
+    "- 没写日期的",
+    "",
+  ].join("\n");
+  const entries = m.extractHappyEntries(content);
+  assert.equal(entries.length, 4);
+  assert.equal(entries[0].line, 4);
+  assert.equal(entries[0].raw, "- 2026-12-28 · 第一件");
+  assert.equal(entries[3].date, "");
+
+  const sorted = m.sortHappyEntries(entries);
+  assert.deepEqual(
+    sorted.map((e) => e.text),
+    ["第三件（同一天后写的）", "第二件", "第一件", "没写日期的"]
+  );
+  /* original array untouched */
+  assert.equal(entries[0].text, "第一件");
+});
+
+test("appendHappyEntry: skeleton, repeat appends, CRLF, blank content", () => {
+  const skeleton = m.buildHappySkeleton();
+  const first = m.appendHappyEntry(skeleton, { date: "2026-12-31", text: "第一件" });
+  assert.equal(
+    first,
+    "# 值得高兴的事\n\n已经发生、值得高兴的瞬间，一行一件。\n\n- 2026-12-31 · 第一件\n"
+  );
+  const second = m.appendHappyEntry(first, { date: "2026-12-31", text: "第二件" });
+  assert.equal(
+    second,
+    "# 值得高兴的事\n\n已经发生、值得高兴的瞬间，一行一件。\n\n- 2026-12-31 · 第一件\n- 2026-12-31 · 第二件\n"
+  );
+  assert.equal(m.appendHappyEntry("", { date: "2026-12-31", text: "空文件" }), "- 2026-12-31 · 空文件\n");
+  assert.equal(
+    m.appendHappyEntry("# 标题\r\n\r\n- 2026-12-30 · 旧\r\n", { date: "2026-12-31", text: "新" }),
+    "# 标题\r\n\r\n- 2026-12-30 · 旧\r\n- 2026-12-31 · 新\r\n"
+  );
+});
+
+test("replaceLineRef / removeLineRef: happy entries", () => {
+  const content = "# 值得高兴的事\n\n- 2026-12-30 · 旧文字\n- 2026-12-31 · 另一条\n";
+  const entries = m.extractHappyEntries(content);
+  const changed = m.replaceLineRef(content, entries[0], () =>
+    m.formatHappyLine({ date: "2026-12-30", text: "改过的文字" })
+  );
+  assert.ok(changed.changed);
+  assert.ok(changed.content.includes("- 2026-12-30 · 改过的文字\n- 2026-12-31 · 另一条\n"));
+
+  const removed = m.removeLineRef(changed.content, { line: entries[0].line, raw: "- 2026-12-30 · 改过的文字" });
+  assert.equal(removed.content, "# 值得高兴的事\n\n- 2026-12-31 · 另一条\n");
+
+  /* stale line number but unique raw still resolves; ambiguous raw conflicts */
+  const byRaw = m.removeLineRef(content, { line: 0, raw: "- 2026-12-31 · 另一条" });
+  assert.ok(!byRaw.content.includes("另一条"));
+  assert.throws(
+    () => m.removeLineRef("- 重复\n- 重复\n", { line: 0, raw: "nope" }),
+    /target line not found/
+  );
+});

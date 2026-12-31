@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS = {
   milestoneHeading: "里程碑",
   maxActiveGoals: 3,
   indexFile: "短期目标.md",
+  happyFile: "07-值得高兴/值得高兴的事.md",
 };
 
 const STATUS_ACTIVE = "进行中";
@@ -303,7 +304,8 @@ function dueInfo(goal, today = localDate()) {
 
 /* ── Line-level edits (single line, verified before writing) ── */
 
-function replaceMilestoneLine(content, target, transform) {
+/* Replace one line, verified by line number + raw text (falls back to a unique raw match) */
+function replaceLineRef(content, target, transform) {
   const text = String(content || "");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
@@ -313,12 +315,34 @@ function replaceMilestoneLine(content, target, transform) {
     for (let i = 0; i < lines.length; i++) {
       if (lines[i] === target.raw) matches.push(i);
     }
-    if (matches.length !== 1) throw new ConflictError("milestone line not found");
+    if (matches.length !== 1) throw new ConflictError("target line not found");
     idx = matches[0];
   }
   const next = transform(lines[idx]);
   if (next === lines[idx]) return { content: text, changed: false };
   lines[idx] = next;
+  return { content: lines.join(eol), changed: true };
+}
+
+function replaceMilestoneLine(content, target, transform) {
+  return replaceLineRef(content, target, transform);
+}
+
+/* Remove one line, verified the same way as replaceLineRef */
+function removeLineRef(content, target) {
+  const text = String(content || "");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  let idx = target.line;
+  if (!(idx >= 0 && idx < lines.length && lines[idx] === target.raw)) {
+    const matches = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] === target.raw) matches.push(i);
+    }
+    if (matches.length !== 1) throw new ConflictError("target line not found");
+    idx = matches[0];
+  }
+  lines.splice(idx, 1);
   return { content: lines.join(eol), changed: true };
 }
 
@@ -415,6 +439,76 @@ function removeGoalFromIndex(content, title) {
     kept.push(line);
   }
   return removed ? kept.join(eol) : text;
+}
+
+/* ── 值得高兴 (happy log) ──
+ * One note, one bullet per moment: `- YYYY-MM-DD · 文字`. The date (and the
+ * `·` separator) is optional when written by hand. No frontmatter, no type,
+ * so goal scanning never picks the file up. */
+
+function parseHappyLine(raw) {
+  const line = String(raw || "");
+  if (/^\s*[-*]\s+\[[ xX]\]/.test(line)) return null;
+  const bm = line.match(/^\s*[-*]\s+(.*\S)\s*$/);
+  if (!bm) return null;
+  let body = bm[1].trim();
+  let date = "";
+  const dm = body.match(/^(\d{4}-\d{2}-\d{2})(?:\s*[·•\-—:：]\s*|\s+)(\S.*)$/);
+  if (dm && isDateStr(dm[1])) {
+    date = dm[1];
+    body = dm[2].trim();
+  }
+  if (!body) return null;
+  return { date, text: body };
+}
+
+function formatHappyLine(entry = {}) {
+  const date = isDateStr(entry.date) ? entry.date : "";
+  const text = normalizeSpaces(entry.text);
+  return date ? `- ${date} · ${text}` : `- ${text}`;
+}
+
+function extractHappyEntries(content) {
+  const lines = String(content || "").split(/\r?\n/);
+  const entries = [];
+  for (let i = 0; i < lines.length; i++) {
+    const parsed = parseHappyLine(lines[i]);
+    if (!parsed) continue;
+    entries.push({ ...parsed, raw: lines[i], line: i });
+  }
+  return entries;
+}
+
+/* Newest first; same-day entries reversed (the later added shows first) */
+function sortHappyEntries(entries) {
+  return [...(entries || [])].sort((a, b) => {
+    const ad = a.date || "";
+    const bd = b.date || "";
+    if (ad !== bd) return ad < bd ? 1 : -1;
+    return (b.line || 0) - (a.line || 0);
+  });
+}
+
+function buildHappySkeleton() {
+  return [
+    "# 值得高兴的事",
+    "",
+    "已经发生、值得高兴的瞬间，一行一件。",
+    "",
+  ].join("\n");
+}
+
+/* Append one entry at the end of the note (keeps a blank line after prose) */
+function appendHappyEntry(content, entry) {
+  const text = String(content || "");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const line = formatHappyLine(entry);
+  const body = text.replace(/(?:\r?\n)+$/, "");
+  if (!body) return `${line}${eol}`;
+  const lines = body.split(/\r?\n/);
+  const last = lines[lines.length - 1] || "";
+  const sep = parseHappyLine(last) ? eol : eol + eol;
+  return `${body}${sep}${line}${eol}`;
 }
 
 /* ── Goal creation ── */
@@ -612,7 +706,10 @@ class GoalView extends ItemView {
     super(leaf);
     this.plugin = plugin;
     this.showArchived = false;
+    this.tab = "goals";
     this.drafts = {};
+    this.happyDraft = { text: "", date: "" };
+    this.focusHappyUntil = 0;
     this.renderSeq = 0;
     this.refreshTimer = null;
   }
@@ -645,6 +742,7 @@ class GoalView extends ItemView {
   async render() {
     const seq = ++this.renderSeq;
     const { active, archived } = await this.plugin.loadGoals();
+    const happy = await this.plugin.loadHappyEntries();
     if (seq !== this.renderSeq) return;
 
     const container = this.containerEl.children[1];
@@ -654,7 +752,28 @@ class GoalView extends ItemView {
     /* ── Top bar ── */
     const top = wrap.createDiv({ cls: "goal-topbar" });
     const left = top.createDiv({ cls: "goal-topbar-left" });
-    left.createEl("span", { cls: "goal-topbar-title", text: "短期目标" });
+    left.createEl("span", { cls: "goal-topbar-title", text: "目标里程碑" });
+
+    const tabs = left.createDiv({ cls: "goal-tabs", attr: { role: "tablist" } });
+    const makeTab = (id, label, count) => {
+      const activeTab = this.tab === id;
+      const btn = tabs.createEl("button", {
+        cls: `goal-tab${activeTab ? " is-active" : ""}`,
+        attr: { type: "button", role: "tab", "aria-selected": activeTab ? "true" : "false" },
+      });
+      btn.createSpan({ text: label });
+      if (count !== undefined) {
+        btn.createSpan({ cls: "goal-tab-count", text: String(count) });
+      }
+      btn.addEventListener("click", () => {
+        if (this.tab === id) return;
+        this.tab = id;
+        this.render();
+      });
+    };
+    makeTab("goals", "目标");
+    makeTab("happy", "值得高兴", happy.entries.length);
+
     let totalMs = 0;
     let doneMs = 0;
     for (const g of active) {
@@ -663,10 +782,23 @@ class GoalView extends ItemView {
     }
     left.createEl("span", {
       cls: "goal-summary",
-      text: `进行中 ${active.length} · 里程碑 ${doneMs}/${totalMs}`,
+      text:
+        this.tab === "happy"
+          ? `共 ${happy.entries.length} 条`
+          : `进行中 ${active.length} · 里程碑 ${doneMs}/${totalMs}`,
     });
 
     const right = top.createDiv({ cls: "goal-topbar-right" });
+    if (this.tab === "happy") {
+      const openBtn = right.createEl("button", {
+        cls: "goal-ghost-btn",
+        text: "打开文件",
+        attr: { type: "button", title: this.plugin.happyFilePath() },
+      });
+      openBtn.addEventListener("click", () => this.plugin.openHappyFile());
+      this.renderHappy(wrap, happy.entries);
+      return;
+    }
     if (archived.length) {
       const archivedBtn = right.createEl("button", {
         cls: `goal-ghost-btn${this.showArchived ? " is-active" : ""}`,
@@ -716,6 +848,183 @@ class GoalView extends ItemView {
       const agrid = wrap.createDiv({ cls: "goal-grid goal-grid-archived" });
       for (const g of archived) this.renderCard(agrid, g, today);
     }
+  }
+
+  /* ── 值得高兴 pane ── */
+
+  renderHappy(wrap, entries) {
+    const draft = this.happyDraft || (this.happyDraft = { text: "", date: "" });
+
+    /* Quick add */
+    const addCard = wrap.createDiv({ cls: "goal-happy-add" });
+    const addRow = addCard.createDiv({ cls: "goal-happy-add-row" });
+    const textInput = addRow.createEl("input", {
+      cls: "goal-add-input goal-happy-input",
+      attr: { type: "text", placeholder: "记一件值得高兴的事…", "aria-label": "值得高兴的事" },
+    });
+    textInput.value = draft.text;
+    textInput.addEventListener("input", () => {
+      draft.text = textInput.value;
+    });
+    const dateInput = addRow.createEl("input", {
+      cls: "goal-add-date goal-happy-date",
+      attr: { type: "date", "aria-label": "日期（默认今天）" },
+    });
+    if (!isDateStr(draft.date)) draft.date = localDate();
+    dateInput.value = draft.date;
+    dateInput.addEventListener("input", () => {
+      draft.date = dateInput.value;
+    });
+    const addBtn = addRow.createEl("button", {
+      cls: "goal-add-btn",
+      text: "记下",
+      attr: { type: "button" },
+    });
+    addCard.createDiv({
+      cls: "goal-happy-tip",
+      text: `一句话就够，日期默认今天，可改成补记的那天。存到 ${this.plugin.happyFilePath()}`,
+    });
+    const submit = async () => {
+      const text = textInput.value.trim();
+      if (!text) {
+        textInput.focus();
+        return;
+      }
+      addBtn.disabled = true;
+      const ok = await this.plugin.addHappyEntry(text, dateInput.value || localDate());
+      addBtn.disabled = false;
+      if (ok) {
+        draft.text = "";
+        draft.date = localDate();
+        this.focusHappyUntil = Date.now() + 600;
+        await this.render();
+      }
+    };
+    addBtn.addEventListener("click", submit);
+    textInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+    dateInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+
+    /* Timeline */
+    const listCard = wrap.createDiv({ cls: "goal-happy-list" });
+    if (!entries.length) {
+      listCard.createDiv({
+        cls: "goal-happy-empty",
+        text: "还没有记下高兴的事。有了就写一句。",
+      });
+    } else {
+      let currentMonth = null;
+      for (const entry of entries) {
+        const monthKey = entry.date ? entry.date.slice(0, 7) : "";
+        if (monthKey !== currentMonth) {
+          currentMonth = monthKey;
+          const head = listCard.createDiv({ cls: "goal-happy-month" });
+          if (monthKey) {
+            const parts = monthKey.split("-");
+            head.setText(`${parts[0]} 年 ${Number(parts[1])} 月`);
+          } else {
+            head.setText("未标日期");
+          }
+        }
+        this.renderHappyRow(listCard, entry);
+      }
+    }
+    wrap.createDiv({
+      cls: "goal-happy-foot",
+      text: "最新的在最上面；点文字可改，× 删掉这一条。",
+    });
+
+    if (this.focusHappyUntil && Date.now() <= this.focusHappyUntil) {
+      const input = wrap.querySelector(".goal-happy-input");
+      if (input) input.focus();
+    }
+  }
+
+  renderHappyRow(list, entry) {
+    const row = list.createDiv({ cls: "goal-happy-row" });
+    const dateEl = row.createSpan({
+      cls: "goal-happy-date-label",
+      text: entry.date ? entry.date.slice(5) : "—",
+    });
+    if (entry.date) dateEl.setAttribute("title", entry.date);
+    const textEl = row.createSpan({ cls: "goal-happy-text", text: entry.text });
+    textEl.setAttribute("title", "点击修改");
+    const actions = row.createDiv({ cls: "goal-happy-actions" });
+    const delBtn = actions.createEl("button", {
+      cls: "goal-happy-del",
+      text: "×",
+      attr: { type: "button", "aria-label": "删除这一条", title: "删除这一条" },
+    });
+
+    const enterEdit = () => {
+      row.empty();
+      row.addClass("is-editing");
+      const dInput = row.createEl("input", {
+        cls: "goal-add-date goal-happy-edit-date",
+        attr: { type: "date", "aria-label": "日期" },
+      });
+      dInput.value = entry.date || "";
+      const tInput = row.createEl("input", {
+        cls: "goal-add-input goal-happy-edit-text",
+        attr: { type: "text", "aria-label": "内容" },
+      });
+      tInput.value = entry.text;
+      const saveBtn = row.createEl("button", {
+        cls: "goal-happy-save",
+        text: "保存",
+        attr: { type: "button" },
+      });
+      const cancelBtn = row.createEl("button", {
+        cls: "goal-happy-cancel",
+        text: "取消",
+        attr: { type: "button" },
+      });
+      const save = async () => {
+        const text = tInput.value.trim();
+        if (!text) {
+          tInput.focus();
+          return;
+        }
+        saveBtn.disabled = true;
+        const ok = await this.plugin.updateHappyEntry(entry, {
+          text,
+          date: dInput.value,
+        });
+        saveBtn.disabled = false;
+        if (ok) await this.render();
+      };
+      saveBtn.addEventListener("click", save);
+      cancelBtn.addEventListener("click", () => this.render());
+      const onKey = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          save();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          this.render();
+        }
+      };
+      tInput.addEventListener("keydown", onKey);
+      dInput.addEventListener("keydown", onKey);
+      tInput.focus();
+      if (typeof tInput.select === "function") tInput.select();
+    };
+
+    textEl.addEventListener("click", enterEdit);
+    delBtn.addEventListener("click", async () => {
+      delBtn.disabled = true;
+      const ok = await this.plugin.deleteHappyEntry(entry);
+      if (!ok) delBtn.disabled = false;
+    });
   }
 
   confirmDelete(goal) {
@@ -981,6 +1290,20 @@ class GoalSettingTab extends PluginSettingTab {
             await this.save();
           })
       );
+
+    new Setting(containerEl)
+      .setName("值得高兴文件")
+      .setDesc("面板「值得高兴」页签读写的笔记路径，一行一件；文件不存在时第一次记录会自动创建。")
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_SETTINGS.happyFile)
+          .setValue(this.plugin.settings.happyFile)
+          .onChange(async (value) => {
+            this.plugin.settings.happyFile =
+              value.trim() || DEFAULT_SETTINGS.happyFile;
+            await this.save();
+          })
+      );
   }
 }
 
@@ -1046,6 +1369,8 @@ class GoalMilestonePlugin extends Plugin {
         saved.maxActiveGoals === undefined
           ? DEFAULT_SETTINGS.maxActiveGoals
           : Number(saved.maxActiveGoals) || 0,
+      happyFile:
+        String(saved.happyFile || "").trim() || DEFAULT_SETTINGS.happyFile,
     };
   }
 
@@ -1078,7 +1403,110 @@ class GoalMilestonePlugin extends Plugin {
 
   isRelevantPath(path) {
     if (!path) return false;
-    return this.isGoalPath(path) || path === this.indexFilePath();
+    return (
+      this.isGoalPath(path) ||
+      path === this.indexFilePath() ||
+      path === this.happyFilePath()
+    );
+  }
+
+  happyFilePath() {
+    const raw = String(this.settings.happyFile || "").trim() || DEFAULT_SETTINGS.happyFile;
+    return normalizePath(raw);
+  }
+
+  /* ── 值得高兴 ── */
+
+  async loadHappyEntries() {
+    const file = this.app.vault.getAbstractFileByPath(this.happyFilePath());
+    if (!(file instanceof TFile)) return { exists: false, entries: [] };
+    let content = "";
+    try {
+      content = await this.app.vault.cachedRead(file);
+    } catch (err) {
+      return { exists: true, entries: [] };
+    }
+    return { exists: true, entries: sortHappyEntries(extractHappyEntries(content)) };
+  }
+
+  async ensureHappyFile() {
+    const path = this.happyFilePath();
+    const existing = this.app.vault.getAbstractFileByPath(path);
+    if (existing instanceof TFile) return existing;
+    const dir = path.split("/").slice(0, -1).join("/");
+    if (dir) {
+      let cur = "";
+      for (const part of dir.split("/")) {
+        cur = cur ? `${cur}/${part}` : part;
+        if (!this.app.vault.getAbstractFileByPath(cur)) {
+          try {
+            await this.app.vault.createFolder(cur);
+          } catch (err) {
+            /* already created elsewhere */
+          }
+        }
+      }
+    }
+    const again = this.app.vault.getAbstractFileByPath(path);
+    if (again instanceof TFile) return again;
+    return await this.app.vault.create(path, buildHappySkeleton());
+  }
+
+  async addHappyEntry(text, date = "") {
+    const clean = normalizeSpaces(text);
+    if (!clean) return false;
+    const day = isDateStr(date) ? date : localDate();
+    try {
+      const file = await this.ensureHappyFile();
+      await this.app.vault.process(file, (content) =>
+        appendHappyEntry(content, { date: day, text: clean })
+      );
+    } catch (err) {
+      new Notice(`写入失败：${err && err.message ? err.message : err}`);
+      return false;
+    }
+    this.refreshViews();
+    return true;
+  }
+
+  async updateHappyEntry(entry, { text, date } = {}) {
+    const clean = normalizeSpaces(text);
+    if (!clean) return false;
+    const day = isDateStr(date) ? date : entry.date || "";
+    const next = formatHappyLine({ date: day, text: clean });
+    try {
+      await this.editFile({ path: this.happyFilePath() }, (content) =>
+        replaceLineRef(content, { line: entry.line, raw: entry.raw }, () => next)
+      );
+    } catch (err) {
+      new Notice(`保存失败：${err && err.message ? err.message : err}`);
+      return false;
+    }
+    this.refreshViews();
+    return true;
+  }
+
+  async deleteHappyEntry(entry) {
+    try {
+      await this.editFile({ path: this.happyFilePath() }, (content) =>
+        removeLineRef(content, { line: entry.line, raw: entry.raw })
+      );
+    } catch (err) {
+      new Notice(`删除失败：${err && err.message ? err.message : err}`);
+      return false;
+    }
+    this.refreshViews();
+    return true;
+  }
+
+  async openHappyFile() {
+    const file = this.app.vault.getAbstractFileByPath(this.happyFilePath());
+    if (!(file instanceof TFile)) {
+      new Notice("还没有「值得高兴的事」文件，先记下第一条吧。");
+      return;
+    }
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.openFile(file);
   }
 
   async loadGoals() {
@@ -1296,6 +1724,14 @@ GoalMilestonePlugin.model = {
   insertMilestone,
   insertGoalIntoIndex,
   removeGoalFromIndex,
+  replaceLineRef,
+  removeLineRef,
+  parseHappyLine,
+  formatHappyLine,
+  extractHappyEntries,
+  sortHappyEntries,
+  buildHappySkeleton,
+  appendHappyEntry,
   sanitizeTitle,
   goalFileName,
   buildGoalSkeleton,
