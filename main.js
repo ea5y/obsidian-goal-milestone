@@ -812,6 +812,7 @@ class GoalView extends ItemView {
     this.happyDraft = { text: "", date: "", target: "" };
     this.happyFilter = "";
     this.expandedHappy = {};
+    this.celebrate = {};
     this.prompt = null;
     this.focusPrompt = false;
     this.focusHappyUntil = 0;
@@ -1463,55 +1464,117 @@ class GoalView extends ItemView {
       }
     }
 
-    /*「庆祝一下」fold: linked entries for this goal */
+    /*「庆祝一下」区：每张卡片都有入口，可直接在卡片里记一条 */
     const linked = happyEntriesForGoal(happyEntries, goal);
+    const goalKey = titleFromPath(goal.path);
+    const foldOpen = !!this.expandedHappy[goal.path];
+    const celebrateDraft =
+      this.celebrate[goal.path] ||
+      (this.celebrate[goal.path] = { open: false, text: "", focus: false });
+    const promptHere = !!(p && p.goalPath === goal.path);
+    const fold = card.createDiv({ cls: "goal-happy-fold" });
+    const foldHead = fold.createDiv({ cls: "goal-happy-fold-head" });
     if (linked.length) {
-      const goalKey = titleFromPath(goal.path);
-      const isOpen = !!this.expandedHappy[goal.path];
-      const fold = card.createDiv({ cls: "goal-happy-fold" });
-      const head = fold.createDiv({ cls: "goal-happy-fold-head" });
-      const toggleBtn = head.createEl("button", {
+      const toggleBtn = foldHead.createEl("button", {
         cls: "goal-happy-fold-toggle",
-        attr: { type: "button", "aria-expanded": isOpen ? "true" : "false" },
+        attr: { type: "button", "aria-expanded": foldOpen ? "true" : "false" },
       });
       const caret = toggleBtn.createSpan({ cls: "goal-happy-fold-caret" });
-      setIcon(caret, isOpen ? "chevron-down" : "chevron-right");
+      setIcon(caret, foldOpen ? "chevron-down" : "chevron-right");
       toggleBtn.createSpan({ text: "庆祝一下" });
       toggleBtn.createSpan({ cls: "goal-happy-fold-count", text: String(linked.length) });
       toggleBtn.addEventListener("click", () => {
-        this.expandedHappy[goal.path] = !isOpen;
+        this.expandedHappy[goal.path] = !foldOpen;
         this.render();
       });
-      const quickAdd = head.createEl("button", {
-        cls: "goal-happy-fold-add",
-        text: "+ 记一笔",
-        attr: { type: "button", title: "到「庆祝一下」页签记一条，自动关联这个目标" },
+    } else {
+      foldHead.createSpan({ cls: "goal-happy-fold-empty", text: "庆祝一下 · 还没有" });
+    }
+    if (!celebrateDraft.open && !promptHere) {
+      const celebrateBtn = foldHead.createEl("button", {
+        cls: "goal-happy-celebrate-btn",
+        text: "+ 庆祝一下",
+        attr: { type: "button", title: "直接在卡片里记一条，自动关联这个目标" },
       });
-      quickAdd.addEventListener("click", () => {
-        this.happyDraft = { text: "", date: localDate(), target: goalKey };
-        this.happyFilter = "";
-        this.tab = "happy";
-        this.focusHappyUntil = Date.now() + 600;
+      celebrateBtn.addEventListener("click", () => {
+        celebrateDraft.open = true;
+        celebrateDraft.focus = true;
         this.render();
       });
-      if (isOpen) {
-        const foldList = fold.createDiv({ cls: "goal-happy-fold-list" });
-        for (const entry of linked) {
-          const line = foldList.createEl("button", {
-            cls: "goal-happy-fold-row",
-            attr: { type: "button", "aria-label": `查看「${entry.text}」` },
-          });
-          line.createSpan({
-            cls: "goal-happy-fold-date",
-            text: entry.date ? entry.date.slice(5) : "—",
-          });
-          line.createSpan({ cls: "goal-happy-fold-text", text: entry.text });
-          line.addEventListener("click", () => {
-            this.happyFilter = goalKey;
-            this.tab = "happy";
-            this.render();
-          });
+    }
+    if (celebrateDraft.open && !promptHere) {
+      const celebrateRow = fold.createDiv({ cls: "goal-happy-inline-row" });
+      const celebrateInput = celebrateRow.createEl("input", {
+        cls: "goal-add-input",
+        attr: { type: "text", placeholder: "一句话记下，回车即可…", "aria-label": "值得庆祝的事" },
+      });
+      celebrateInput.value = celebrateDraft.text;
+      celebrateInput.addEventListener("input", () => {
+        celebrateDraft.text = celebrateInput.value;
+      });
+      const celebrateSaveBtn = celebrateRow.createEl("button", {
+        cls: "goal-add-btn",
+        text: "记下",
+        attr: { type: "button" },
+      });
+      const closeCelebrate = () => {
+        celebrateDraft.open = false;
+        celebrateDraft.text = "";
+        celebrateDraft.focus = false;
+        this.render();
+      };
+      const saveCelebrate = async () => {
+        const text = celebrateInput.value.trim();
+        if (!text) {
+          celebrateInput.focus();
+          return;
         }
+        celebrateSaveBtn.disabled = true;
+        const ok = await this.plugin.addHappyEntry(text, localDate(), goalKey);
+        celebrateSaveBtn.disabled = false;
+        if (!ok) return;
+        celebrateDraft.open = false;
+        celebrateDraft.text = "";
+        celebrateDraft.focus = false;
+        this.expandedHappy[goal.path] = true;
+        await this.render();
+      };
+      celebrateSaveBtn.addEventListener("click", saveCelebrate);
+      celebrateInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveCelebrate();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          closeCelebrate();
+        }
+      });
+      fold.createDiv({
+        cls: "goal-happy-inline-hint",
+        text: "回车记下 · 默认今天 · 自动关联这个目标",
+      });
+      if (celebrateDraft.focus) {
+        celebrateDraft.focus = false;
+        window.setTimeout(() => celebrateInput.focus(), 0);
+      }
+    }
+    if (foldOpen && linked.length) {
+      const foldList = fold.createDiv({ cls: "goal-happy-fold-list" });
+      for (const entry of linked) {
+        const line = foldList.createEl("button", {
+          cls: "goal-happy-fold-row",
+          attr: { type: "button", "aria-label": `查看「${entry.text}」` },
+        });
+        line.createSpan({
+          cls: "goal-happy-fold-date",
+          text: entry.date ? entry.date.slice(5) : "—",
+        });
+        line.createSpan({ cls: "goal-happy-fold-text", text: entry.text });
+        line.addEventListener("click", () => {
+          this.happyFilter = goalKey;
+          this.tab = "happy";
+          this.render();
+        });
       }
     }
 
