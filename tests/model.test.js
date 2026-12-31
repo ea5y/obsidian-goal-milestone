@@ -409,9 +409,9 @@ test("parseHappyLine / formatHappyLine", () => {
     target: "",
   });
   /* non-entries */
-  assert.equal(m.parseHappyLine("# 值得高兴的事"), null);
+  assert.equal(m.parseHappyLine("# 庆祝一下"), null);
   assert.equal(m.parseHappyLine("随便一段话"), null);
-  assert.equal(m.parseHappyLine("- [ ] 这是任务不是高兴的事"), null);
+  assert.equal(m.parseHappyLine("- [ ] 这是任务不是庆祝的事"), null);
   assert.equal(m.parseHappyLine("-   "), null);
   assert.equal(m.parseHappyLine("- 2026-12-31 · [[只剩链接]]"), null);
 
@@ -502,9 +502,9 @@ test("goalColorVar: stable, from the theme palette", () => {
 
 test("extractHappyEntries + sortHappyEntries", () => {
   const content = [
-    "# 值得高兴的事",
+    "# 庆祝一下",
     "",
-    "已经发生、值得高兴的瞬间，一行一件。",
+    "已经发生、值得庆祝的瞬间，一行一件。",
     "",
     "- 2026-12-28 · 第一件",
     "- 2026-12-30 · 第二件",
@@ -532,12 +532,12 @@ test("appendHappyEntry: skeleton, repeat appends, CRLF, blank content", () => {
   const first = m.appendHappyEntry(skeleton, { date: "2026-12-31", text: "第一件" });
   assert.equal(
     first,
-    "# 值得高兴的事\n\n已经发生、值得高兴的瞬间，一行一件。\n\n- 2026-12-31 · 第一件\n"
+    "# 庆祝一下\n\n已经发生、值得庆祝的瞬间，一行一件。\n\n- 2026-12-31 · 第一件\n"
   );
   const second = m.appendHappyEntry(first, { date: "2026-12-31", text: "第二件" });
   assert.equal(
     second,
-    "# 值得高兴的事\n\n已经发生、值得高兴的瞬间，一行一件。\n\n- 2026-12-31 · 第一件\n- 2026-12-31 · 第二件\n"
+    "# 庆祝一下\n\n已经发生、值得庆祝的瞬间，一行一件。\n\n- 2026-12-31 · 第一件\n- 2026-12-31 · 第二件\n"
   );
   assert.equal(m.appendHappyEntry("", { date: "2026-12-31", text: "空文件" }), "- 2026-12-31 · 空文件\n");
   assert.equal(
@@ -547,7 +547,7 @@ test("appendHappyEntry: skeleton, repeat appends, CRLF, blank content", () => {
 });
 
 test("replaceLineRef / removeLineRef: happy entries", () => {
-  const content = "# 值得高兴的事\n\n- 2026-12-30 · 旧文字\n- 2026-12-31 · 另一条\n";
+  const content = "# 庆祝一下\n\n- 2026-12-30 · 旧文字\n- 2026-12-31 · 另一条\n";
   const entries = m.extractHappyEntries(content);
   const changed = m.replaceLineRef(content, entries[0], () =>
     m.formatHappyLine({ date: "2026-12-30", text: "改过的文字" })
@@ -556,7 +556,7 @@ test("replaceLineRef / removeLineRef: happy entries", () => {
   assert.ok(changed.content.includes("- 2026-12-30 · 改过的文字\n- 2026-12-31 · 另一条\n"));
 
   const removed = m.removeLineRef(changed.content, { line: entries[0].line, raw: "- 2026-12-30 · 改过的文字" });
-  assert.equal(removed.content, "# 值得高兴的事\n\n- 2026-12-31 · 另一条\n");
+  assert.equal(removed.content, "# 庆祝一下\n\n- 2026-12-31 · 另一条\n");
 
   /* stale line number but unique raw still resolves; ambiguous raw conflicts */
   const byRaw = m.removeLineRef(content, { line: 0, raw: "- 2026-12-31 · 另一条" });

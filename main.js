@@ -30,8 +30,10 @@ const DEFAULT_SETTINGS = {
   milestoneHeading: "里程碑",
   maxActiveGoals: 3,
   indexFile: "短期目标.md",
-  happyFile: "07-值得高兴/值得高兴的事.md",
+  happyFile: "07-庆祝一下/庆祝一下.md",
 };
+
+const LEGACY_HAPPY_FILE = "07-值得高兴/值得高兴的事.md";
 
 const STATUS_ACTIVE = "进行中";
 const STATUS_DONE = "已达成";
@@ -441,7 +443,7 @@ function removeGoalFromIndex(content, title) {
   return removed ? kept.join(eol) : text;
 }
 
-/* ── 值得高兴 (happy log) ──
+/* ── 庆祝一下 (happy log) ──
  * One note, one bullet per moment: `- YYYY-MM-DD · 文字 · [[目标]]`. The date,
  * the `·` separator and the trailing goal link are all optional when written
  * by hand. No frontmatter, no type, so goal scanning never picks the file up. */
@@ -515,9 +517,9 @@ function sortHappyEntries(entries) {
 
 function buildHappySkeleton() {
   return [
-    "# 值得高兴的事",
+    "# 庆祝一下",
     "",
-    "已经发生、值得高兴的瞬间，一行一件。",
+    "已经发生、值得庆祝的瞬间，一行一件。",
     "",
   ].join("\n");
 }
@@ -875,7 +877,7 @@ class GoalView extends ItemView {
       });
     };
     makeTab("goals", "目标");
-    makeTab("happy", "值得高兴", happy.entries.length);
+    makeTab("happy", "庆祝一下", happy.entries.length);
 
     let totalMs = 0;
     let doneMs = 0;
@@ -954,7 +956,7 @@ class GoalView extends ItemView {
     }
   }
 
-  /* ── 值得高兴 pane ── */
+  /* ── 庆祝一下 pane ── */
 
   targetLabel(target, goals) {
     if (!target) return "不关联";
@@ -1025,7 +1027,7 @@ class GoalView extends ItemView {
     const addRow = addCard.createDiv({ cls: "goal-happy-add-row" });
     const textInput = addRow.createEl("input", {
       cls: "goal-add-input goal-happy-input",
-      attr: { type: "text", placeholder: "记一件值得高兴的事…", "aria-label": "值得高兴的事" },
+      attr: { type: "text", placeholder: "记一件值得庆祝的事…", "aria-label": "值得庆祝的事" },
     });
     textInput.value = draft.text;
     textInput.addEventListener("input", () => {
@@ -1140,7 +1142,7 @@ class GoalView extends ItemView {
     if (!entries.length) {
       wrap
         .createDiv({ cls: "goal-happy-list" })
-        .createDiv({ cls: "goal-happy-empty", text: "还没有记下高兴的事。有了就写一句。" });
+        .createDiv({ cls: "goal-happy-empty", text: "还没有庆祝的事。有了就记一句。" });
     } else {
       const visible = this.happyFilter
         ? groups.filter((g) => g.key === this.happyFilter)
@@ -1399,12 +1401,12 @@ class GoalView extends ItemView {
       const box = card.createDiv({ cls: "goal-happy-prompt" });
       box.createDiv({
         cls: "goal-happy-prompt-title",
-        text: `达成${p.msId ? ` ${p.msId}` : ""} · 要记一笔吗？`,
+        text: `达成${p.msId ? ` ${p.msId}` : ""} · 庆祝一下？`,
       });
       const row = box.createDiv({ cls: "goal-happy-prompt-row" });
       const pInput = row.createEl("input", {
         cls: "goal-add-input",
-        attr: { type: "text", "aria-label": "值得高兴的内容" },
+        attr: { type: "text", "aria-label": "值得庆祝的内容" },
       });
       pInput.value = p.text;
       pInput.addEventListener("input", () => {
@@ -1417,12 +1419,12 @@ class GoalView extends ItemView {
       });
       const okBtn = row.createEl("button", {
         cls: "goal-add-btn goal-happy-prompt-ok",
-        text: "记一笔",
+        text: "记下",
         attr: { type: "button" },
       });
       box.createDiv({
         cls: "goal-happy-prompt-hint",
-        text: `自动关联「${goal.title}」，写入「值得高兴」`,
+        text: `自动关联「${goal.title}」，写入「庆祝一下」`,
       });
       const record = async () => {
         const text = pInput.value.trim();
@@ -1461,7 +1463,7 @@ class GoalView extends ItemView {
       }
     }
 
-    /*「值得高兴」fold: linked entries for this goal */
+    /*「庆祝一下」fold: linked entries for this goal */
     const linked = happyEntriesForGoal(happyEntries, goal);
     if (linked.length) {
       const goalKey = titleFromPath(goal.path);
@@ -1474,7 +1476,7 @@ class GoalView extends ItemView {
       });
       const caret = toggleBtn.createSpan({ cls: "goal-happy-fold-caret" });
       setIcon(caret, isOpen ? "chevron-down" : "chevron-right");
-      toggleBtn.createSpan({ text: "值得高兴" });
+      toggleBtn.createSpan({ text: "庆祝一下" });
       toggleBtn.createSpan({ cls: "goal-happy-fold-count", text: String(linked.length) });
       toggleBtn.addEventListener("click", () => {
         this.expandedHappy[goal.path] = !isOpen;
@@ -1483,7 +1485,7 @@ class GoalView extends ItemView {
       const quickAdd = head.createEl("button", {
         cls: "goal-happy-fold-add",
         text: "+ 记一笔",
-        attr: { type: "button", title: "到「值得高兴」页签记一条，自动关联这个目标" },
+        attr: { type: "button", title: "到「庆祝一下」页签记一条，自动关联这个目标" },
       });
       quickAdd.addEventListener("click", () => {
         this.happyDraft = { text: "", date: localDate(), target: goalKey };
@@ -1656,8 +1658,8 @@ class GoalSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("值得高兴文件")
-      .setDesc("面板「值得高兴」页签读写的笔记路径，一行一件；文件不存在时第一次记录会自动创建。")
+      .setName("庆祝一下文件")
+      .setDesc("面板「庆祝一下」页签读写的笔记路径，一行一件；文件不存在时第一次记录会自动创建。")
       .addText((text) =>
         text
           .setPlaceholder(DEFAULT_SETTINGS.happyFile)
@@ -1723,6 +1725,8 @@ class GoalMilestonePlugin extends Plugin {
 
   async loadSettings() {
     const saved = (await this.loadData()) || {};
+    const rawHappy = String(saved.happyFile || "").trim();
+    const legacyHappy = rawHappy === LEGACY_HAPPY_FILE;
     this.settings = {
       ...DEFAULT_SETTINGS,
       ...saved,
@@ -1733,9 +1737,9 @@ class GoalMilestonePlugin extends Plugin {
         saved.maxActiveGoals === undefined
           ? DEFAULT_SETTINGS.maxActiveGoals
           : Number(saved.maxActiveGoals) || 0,
-      happyFile:
-        String(saved.happyFile || "").trim() || DEFAULT_SETTINGS.happyFile,
+      happyFile: !rawHappy || legacyHappy ? DEFAULT_SETTINGS.happyFile : rawHappy,
     };
+    if (legacyHappy) await this.saveData(this.settings);
   }
 
   async saveSettings() {
@@ -1779,7 +1783,7 @@ class GoalMilestonePlugin extends Plugin {
     return normalizePath(raw);
   }
 
-  /* ── 值得高兴 ── */
+  /* ── 庆祝一下 ── */
 
   async loadHappyEntries() {
     const file = this.app.vault.getAbstractFileByPath(this.happyFilePath());
@@ -1872,7 +1876,7 @@ class GoalMilestonePlugin extends Plugin {
   async openHappyFile() {
     const file = this.app.vault.getAbstractFileByPath(this.happyFilePath());
     if (!(file instanceof TFile)) {
-      new Notice("还没有「值得高兴的事」文件，先记下第一条吧。");
+      new Notice("还没有「庆祝一下」文件，先记下第一条吧。");
       return;
     }
     const leaf = this.app.workspace.getLeaf(false);

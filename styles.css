@@ -574,7 +574,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ── 值得高兴 ── */
+/* ── 庆祝一下 ── */
 
 .goal-happy-add {
   background: var(--background-secondary);
@@ -731,7 +731,7 @@
   padding: 0 2px;
 }
 
-/* ── 值得高兴 · 关联目标 ── */
+/* ── 庆祝一下 · 关联目标 ── */
 
 .goal-happy-assoc-row {
   display: flex;
@@ -820,7 +820,7 @@
   color: var(--text-faint);
 }
 
-/* ── 值得高兴 · 筛选 chips ── */
+/* ── 庆祝一下 · 筛选 chips ── */
 
 .goal-happy-filters {
   display: flex;
@@ -883,7 +883,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ── 值得高兴 · 分组清单 ── */
+/* ── 庆祝一下 · 分组清单 ── */
 
 .goal-happy-group {
   background: var(--background-secondary);
@@ -993,7 +993,7 @@
   line-height: 1.4;
 }
 
-/* ── 目标卡片 · 值得高兴折叠区 ── */
+/* ── 目标卡片 · 庆祝一下折叠区 ── */
 
 .goal-happy-fold {
   border-top: 1px solid var(--background-modifier-border);
