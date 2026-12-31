@@ -1049,16 +1049,26 @@ class GoalView extends ItemView {
         draft.target = v;
       },
     });
+    const hint = assocRow.createSpan({
+      cls: "goal-happy-assoc-hint",
+      text: "回车即记 · 不关联也行",
+    });
     const addBtn = assocRow.createEl("button", {
-      cls: "goal-add-btn goal-happy-submit",
+      cls: "goal-happy-submit",
       text: "记下",
       attr: { type: "button" },
     });
-
-    addCard.createDiv({
-      cls: "goal-happy-tip",
-      text: `回车即记，不关联也行；日期默认今天，可改成补记的那天。存到 ${this.plugin.happyFilePath()}`,
+    const syncSubmit = () => {
+      const hasText = !!textInput.value.trim();
+      addBtn.style.display = hasText ? "" : "none";
+      hint.style.display = hasText ? "none" : "";
+    };
+    textInput.addEventListener("input", () => {
+      draft.text = textInput.value;
+      syncSubmit();
     });
+    syncSubmit();
+
     const submit = async () => {
       const text = textInput.value.trim();
       if (!text) {
