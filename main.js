@@ -850,6 +850,12 @@ class GoalView extends ItemView {
     const { active, archived } = await this.plugin.loadGoals();
     const happy = await this.plugin.loadHappyEntries();
     if (seq !== this.renderSeq) return;
+    /* Keep keyboard focus on a card input across re-renders (e.g. after saving a celebration) */
+    const activeEl = document.activeElement;
+    const focusKey =
+      activeEl && typeof activeEl.getAttribute === "function"
+        ? activeEl.getAttribute("data-focus-key")
+        : null;
 
     const container = this.containerEl.children[1];
     container.empty();
@@ -954,6 +960,12 @@ class GoalView extends ItemView {
       wrap.createDiv({ cls: "goal-archive-title", text: `已归档 · ${archived.length}` });
       const agrid = wrap.createDiv({ cls: "goal-grid goal-grid-archived" });
       for (const g of archived) this.renderCard(agrid, g, today, happy.entries, allGoals);
+    }
+    if (focusKey) {
+      const target = Array.from(wrap.querySelectorAll("[data-focus-key]")).find(
+        (el) => el.getAttribute("data-focus-key") === focusKey
+      );
+      if (target) target.focus();
     }
   }
 
@@ -1170,8 +1182,7 @@ class GoalView extends ItemView {
     if (this.focusHappyUntil && Date.now() <= this.focusHappyUntil) {
       const input = wrap.querySelector(".goal-happy-input");
       if (input) input.focus();
-    }
-  }
+    }  }
 
   renderHappyRow(list, entry, goals) {
     const row = list.createDiv({ cls: "goal-happy-row" });
@@ -1464,13 +1475,13 @@ class GoalView extends ItemView {
       }
     }
 
-    /*「庆祝一下」区：每张卡片都有入口，可直接在卡片里记一条 */
+    /*「庆祝一下」区：输入框常驻在卡片里，直接输入回车即可 */
     const linked = happyEntriesForGoal(happyEntries, goal);
     const goalKey = titleFromPath(goal.path);
     const foldOpen = !!this.expandedHappy[goal.path];
     const celebrateDraft =
       this.celebrate[goal.path] ||
-      (this.celebrate[goal.path] = { open: false, text: "", focus: false });
+      (this.celebrate[goal.path] = { text: "", focus: false });
     const promptHere = !!(p && p.goalPath === goal.path);
     const fold = card.createDiv({ cls: "goal-happy-fold" });
     const foldHead = fold.createDiv({ cls: "goal-happy-fold-head" });
@@ -1490,23 +1501,16 @@ class GoalView extends ItemView {
     } else {
       foldHead.createSpan({ cls: "goal-happy-fold-empty", text: "庆祝一下 · 还没有" });
     }
-    if (!celebrateDraft.open && !promptHere) {
-      const celebrateBtn = foldHead.createEl("button", {
-        cls: "goal-happy-celebrate-btn",
-        text: "+ 庆祝一下",
-        attr: { type: "button", title: "直接在卡片里记一条，自动关联这个目标" },
-      });
-      celebrateBtn.addEventListener("click", () => {
-        celebrateDraft.open = true;
-        celebrateDraft.focus = true;
-        this.render();
-      });
-    }
-    if (celebrateDraft.open && !promptHere) {
+    if (!promptHere) {
       const celebrateRow = fold.createDiv({ cls: "goal-happy-inline-row" });
       const celebrateInput = celebrateRow.createEl("input", {
         cls: "goal-add-input",
-        attr: { type: "text", placeholder: "一句话，回车即庆祝…", "aria-label": "值得庆祝的事" },
+        attr: {
+          type: "text",
+          placeholder: "一句话，回车即庆祝…",
+          "aria-label": "值得庆祝的事",
+          "data-focus-key": `celebrate:${goal.path}`,
+        },
       });
       celebrateInput.value = celebrateDraft.text;
       celebrateInput.addEventListener("input", () => {
@@ -1517,12 +1521,6 @@ class GoalView extends ItemView {
         text: "庆祝",
         attr: { type: "button" },
       });
-      const closeCelebrate = () => {
-        celebrateDraft.open = false;
-        celebrateDraft.text = "";
-        celebrateDraft.focus = false;
-        this.render();
-      };
       const saveCelebrate = async () => {
         const text = celebrateInput.value.trim();
         if (!text) {
@@ -1533,9 +1531,8 @@ class GoalView extends ItemView {
         const ok = await this.plugin.addHappyEntry(text, localDate(), goalKey);
         celebrateSaveBtn.disabled = false;
         if (!ok) return;
-        celebrateDraft.open = false;
         celebrateDraft.text = "";
-        celebrateDraft.focus = false;
+        celebrateDraft.focus = true;
         this.expandedHappy[goal.path] = true;
         await this.render();
       };
@@ -1546,7 +1543,8 @@ class GoalView extends ItemView {
           saveCelebrate();
         } else if (e.key === "Escape") {
           e.preventDefault();
-          closeCelebrate();
+          celebrateDraft.text = "";
+          celebrateInput.value = "";
         }
       });
       fold.createDiv({

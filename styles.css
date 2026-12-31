@@ -1062,26 +1062,6 @@ body .goal-happy-fold-toggle:hover {
   color: var(--text-faint);
 }
 
-body .goal-happy-celebrate-btn {
-  flex: none;
-  height: auto;
-  padding: 2px 9px;
-  border: none;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
-  color: var(--interactive-accent);
-  font-size: 0.78em;
-  font-weight: 500;
-  line-height: 1.5;
-  box-shadow: none;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-body .goal-happy-celebrate-btn:hover {
-  background: color-mix(in srgb, var(--interactive-accent) 24%, transparent);
-}
-
 .goal-happy-inline-row {
   display: flex;
   align-items: center;
