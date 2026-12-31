@@ -594,7 +594,7 @@
 }
 
 .goal-happy-input {
-  flex: 1 1 220px;
+  flex: 1 1 150px;
   min-width: 0;
 }
 
@@ -729,4 +729,363 @@
   color: var(--text-faint);
   line-height: 1.5;
   padding: 0 2px;
+}
+
+/* ── 值得高兴 · 关联目标 ── */
+
+.goal-happy-assoc-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.goal-happy-assoc-label {
+  font-size: 0.75em;
+  color: var(--text-faint);
+}
+
+.goal-happy-assoc-hint {
+  margin-left: auto;
+  font-size: 0.75em;
+  color: var(--text-faint);
+}
+
+.goal-happy-submit {
+  margin-left: auto;
+}
+
+.goal-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78em;
+  line-height: 1.5;
+  height: auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: none;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.goal-target-pill:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goal-target-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.goal-target-dot.is-loose {
+  background: transparent;
+  border: 1px dashed var(--text-faint);
+}
+
+.goal-target-caret {
+  flex: none;
+  font-size: 0.85em;
+  color: var(--text-faint);
+}
+
+/* ── 值得高兴 · 筛选 chips ── */
+
+.goal-happy-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.goal-happy-filter-label {
+  font-size: 0.75em;
+  color: var(--text-faint);
+  margin-right: 2px;
+}
+
+.goal-happy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78em;
+  line-height: 1.5;
+  height: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  box-shadow: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.goal-happy-chip:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.goal-happy-chip.is-active {
+  background: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-weight: 500;
+}
+
+.goal-happy-chip-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.goal-happy-chip-dot.is-loose {
+  background: transparent;
+  border: 1px dashed var(--text-faint);
+}
+
+.goal-happy-chip-count {
+  font-size: 0.9em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 值得高兴 · 分组清单 ── */
+
+.goal-happy-group {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  padding: 0 14px 6px;
+}
+
+.goal-happy-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0 6px;
+}
+
+.goal-happy-group-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.goal-happy-group-dot.is-loose {
+  background: transparent;
+  border: 1px dashed var(--text-faint);
+}
+
+.goal-happy-group-title {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.goal-happy-group-count {
+  font-size: 0.78em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-happy-group-note {
+  margin-left: auto;
+  font-size: 0.72em;
+  color: var(--text-faint);
+  border: 1px dashed var(--background-modifier-border);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+
+.goal-happy-group .goal-happy-row {
+  padding-left: 0;
+  padding-right: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.goal-happy-group .goal-happy-row.is-editing {
+  padding: 6px 0;
+}
+
+/* ── 目标卡片 · 记一笔提示条 ── */
+
+.goal-happy-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(var(--color-green-rgb, 8, 185, 78), 0.1);
+  border: 1px solid rgba(var(--color-green-rgb, 8, 185, 78), 0.45);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.goal-happy-prompt-title {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--color-green, #0a8f3c);
+  line-height: 1.4;
+}
+
+.goal-happy-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.goal-happy-prompt-row .goal-add-input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.goal-happy-prompt-ok {
+  border: 1px solid rgba(var(--color-green-rgb, 8, 185, 78), 0.55);
+  background: transparent;
+  color: var(--color-green, #0a8f3c);
+}
+
+.goal-happy-prompt-ok:hover {
+  background: rgba(var(--color-green-rgb, 8, 185, 78), 0.14);
+}
+
+.goal-happy-prompt-hint {
+  font-size: 0.72em;
+  color: var(--text-faint);
+  line-height: 1.4;
+}
+
+/* ── 目标卡片 · 值得高兴折叠区 ── */
+
+.goal-happy-fold {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.goal-happy-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.goal-happy-fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.8em;
+  line-height: 1.5;
+  box-shadow: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.goal-happy-fold-toggle:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.goal-happy-fold-caret {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+}
+
+.goal-happy-fold-caret svg {
+  width: 12px;
+  height: 12px;
+}
+
+.goal-happy-fold-count {
+  font-size: 0.92em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-happy-fold-add {
+  flex: none;
+  height: auto;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--interactive-accent);
+  font-size: 0.78em;
+  line-height: 1.5;
+  box-shadow: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.goal-happy-fold-add:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goal-happy-fold-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.goal-happy-fold-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  padding: 3px 4px;
+  margin: 0 -4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  text-align: left;
+  font-size: 0.82em;
+  line-height: 1.5;
+}
+
+.goal-happy-fold-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goal-happy-fold-date {
+  flex: none;
+  font-size: 0.88em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-happy-fold-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-normal);
+  word-break: break-word;
 }

@@ -364,26 +364,56 @@ test("parseHappyLine / formatHappyLine", () => {
   assert.deepEqual(m.parseHappyLine("- 2026-12-31 · 封面点击率首次超过 10%"), {
     date: "2026-12-31",
     text: "封面点击率首次超过 10%",
+    target: "",
   });
   /* date + space, other separators, '*' bullets are fine */
   assert.deepEqual(m.parseHappyLine("* 2026-12-30 第一期剪完"), {
     date: "2026-12-30",
     text: "第一期剪完",
+    target: "",
   });
   assert.deepEqual(m.parseHappyLine("- 2026-12-29：晚霞很好看"), {
     date: "2026-12-29",
     text: "晚霞很好看",
+    target: "",
   });
   /* no date → kept as plain text */
   assert.deepEqual(m.parseHappyLine("- 今天终于开口录了第一条"), {
     date: "",
     text: "今天终于开口录了第一条",
+    target: "",
+  });
+  /* trailing goal link → target, text keeps the rest */
+  assert.deepEqual(
+    m.parseHappyLine("- 2026-12-31 · 录制流程跑通 · [[2026-12 新建栏目：有点东西]]"),
+    {
+      date: "2026-12-31",
+      text: "录制流程跑通",
+      target: "2026-12 新建栏目：有点东西",
+    }
+  );
+  assert.deepEqual(m.parseHappyLine("- 2026-12-31 · 跑通 [[06-短期目标/2026-12 目标.md|别名]]"), {
+    date: "2026-12-31",
+    text: "跑通",
+    target: "06-短期目标/2026-12 目标.md",
+  });
+  assert.deepEqual(m.parseHappyLine("- 只挂了链接 [[某个目标]]"), {
+    date: "",
+    text: "只挂了链接",
+    target: "某个目标",
+  });
+  /* link in the middle is just text */
+  assert.deepEqual(m.parseHappyLine("- 2026-12-31 · 提到 [[某目标]] 但没挂上"), {
+    date: "2026-12-31",
+    text: "提到 [[某目标]] 但没挂上",
+    target: "",
   });
   /* non-entries */
   assert.equal(m.parseHappyLine("# 值得高兴的事"), null);
   assert.equal(m.parseHappyLine("随便一段话"), null);
   assert.equal(m.parseHappyLine("- [ ] 这是任务不是高兴的事"), null);
   assert.equal(m.parseHappyLine("-   "), null);
+  assert.equal(m.parseHappyLine("- 2026-12-31 · [[只剩链接]]"), null);
 
   assert.equal(
     m.formatHappyLine({ date: "2026-12-31", text: "  封面点击率超过   10% " }),
@@ -391,6 +421,83 @@ test("parseHappyLine / formatHappyLine", () => {
   );
   assert.equal(m.formatHappyLine({ date: "", text: "没有日期" }), "- 没有日期");
   assert.equal(m.formatHappyLine({ date: "不是日期", text: "x" }), "- x");
+  assert.equal(
+    m.formatHappyLine({
+      date: "2026-12-31",
+      text: "录制流程跑通",
+      target: "2026-12 新建栏目：有点东西",
+    }),
+    "- 2026-12-31 · 录制流程跑通 · [[2026-12 新建栏目：有点东西]]"
+  );
+  assert.equal(
+    m.formatHappyLine({ date: "2026-12-31", text: "x", target: "[[某个目标]]" }),
+    "- 2026-12-31 · x · [[某个目标]]"
+  );
+});
+
+test("goalKeyFromLink / happyEntriesForGoal", () => {
+  assert.equal(m.goalKeyFromLink("2026-12 新建栏目：有点东西"), "2026-12 新建栏目：有点东西");
+  assert.equal(m.goalKeyFromLink("06-短期目标/2026-12 新建栏目.md"), "2026-12 新建栏目");
+  assert.equal(m.goalKeyFromLink("2026-12 目标#里程碑"), "2026-12 目标");
+  assert.equal(m.goalKeyFromLink("[[2026-12 目标|别名]]"), "2026-12 目标");
+
+  const entries = [
+    { date: "2026-12-31", text: "b", target: "2026-12 目标" },
+    { date: "2026-12-30", text: "a", target: "06-短期目标/2026-12 目标.md" },
+    { date: "2026-12-31", text: "c", target: "别的目标" },
+    { date: "2026-12-29", text: "d", target: "" },
+  ];
+  const goal = { path: "06-短期目标/2026-12 目标.md", title: "2026-12 目标" };
+  assert.deepEqual(
+    m.happyEntriesForGoal(entries, goal).map((e) => e.text),
+    ["b", "a"]
+  );
+  assert.deepEqual(m.happyEntriesForGoal(entries, null), []);
+  assert.deepEqual(m.happyEntriesForGoal(entries, { path: "", title: "" }), []);
+});
+
+test("buildHappyGroups: known goals → missing links → 随手记", () => {
+  const goals = [
+    { path: "06-短期目标/2026-12 目标A.md", title: "2026-12 目标A" },
+    { path: "06-短期目标/2026-12 目标B.md", title: "2026-12 目标B" },
+    { path: "06-短期目标/2026-12 目标C.md", title: "2026-12 目标C" },
+  ];
+  const entries = [
+    { date: "2026-12-29", text: "随手一", target: "" },
+    { date: "2026-12-31", text: "B 的事", target: "2026-12 目标B" },
+    { date: "2026-12-30", text: "A 的事 1", target: "2026-12 目标A" },
+    { date: "2026-12-28", text: "找不到目标的事", target: "2026-11 已删目标" },
+    { date: "2026-12-31", text: "A 的事 2", target: "06-短期目标/2026-12 目标A.md" },
+  ];
+  const groups = m.buildHappyGroups(entries, goals);
+  assert.deepEqual(
+    groups.map((g) => g.key),
+    ["2026-12 目标A", "2026-12 目标B", "2026-11 已删目标", m.LOOSE_KEY]
+  );
+  assert.deepEqual(
+    groups[0].entries.map((e) => e.text),
+    ["A 的事 2", "A 的事 1"]
+  );
+  assert.equal(groups[0].goal.title, "2026-12 目标A");
+  assert.equal(groups[1].entries[0].text, "B 的事");
+  assert.equal(groups[2].missing, true);
+  assert.equal(groups[2].goal, null);
+  assert.equal(groups[3].loose, true);
+  assert.equal(groups[3].title, "随手记");
+  /* goal with no entries is omitted from the list */
+  assert.ok(!groups.some((g) => g.key === "2026-12 目标C"));
+
+  /* empty log → no groups; loose only when needed */
+  assert.deepEqual(m.buildHappyGroups([], goals), []);
+  const onlyLoose = m.buildHappyGroups([{ date: "", text: "x", target: "" }], goals);
+  assert.equal(onlyLoose.length, 1);
+  assert.equal(onlyLoose[0].key, m.LOOSE_KEY);
+});
+
+test("goalColorVar: stable, from the theme palette", () => {
+  assert.equal(m.goalColorVar("abc"), m.goalColorVar("abc"));
+  assert.match(m.goalColorVar("abc"), /^--color-(blue|cyan|green|orange|purple|pink|red|yellow)$/);
+  assert.match(m.goalColorVar(""), /^--color-/);
 });
 
 test("extractHappyEntries + sortHappyEntries", () => {

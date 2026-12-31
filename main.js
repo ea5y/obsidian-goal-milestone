@@ -442,9 +442,13 @@ function removeGoalFromIndex(content, title) {
 }
 
 /* ── 值得高兴 (happy log) ──
- * One note, one bullet per moment: `- YYYY-MM-DD · 文字`. The date (and the
- * `·` separator) is optional when written by hand. No frontmatter, no type,
- * so goal scanning never picks the file up. */
+ * One note, one bullet per moment: `- YYYY-MM-DD · 文字 · [[目标]]`. The date,
+ * the `·` separator and the trailing goal link are all optional when written
+ * by hand. No frontmatter, no type, so goal scanning never picks the file up. */
+
+const LOOSE_KEY = "__loose__";
+const LOOSE_TITLE = "随手记";
+const HAPPY_LINK_TAIL = /\s*(?:[·•]\s*)?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]\s*$/;
 
 function parseHappyLine(raw) {
   const line = String(raw || "");
@@ -458,14 +462,34 @@ function parseHappyLine(raw) {
     date = dm[1];
     body = dm[2].trim();
   }
+  let target = "";
+  const lm = body.match(HAPPY_LINK_TAIL);
+  if (lm) {
+    target = lm[1].trim();
+    body = body.slice(0, lm.index).replace(/[\s·•]+$/, "").trim();
+  }
   if (!body) return null;
-  return { date, text: body };
+  return { date, text: body, target };
 }
 
 function formatHappyLine(entry = {}) {
   const date = isDateStr(entry.date) ? entry.date : "";
   const text = normalizeSpaces(entry.text);
-  return date ? `- ${date} · ${text}` : `- ${text}`;
+  const target = normalizeSpaces(String(entry.target || "").replace(/^\[\[|\]\]$/g, ""));
+  const parts = [];
+  if (date) parts.push(date);
+  parts.push(text);
+  if (target) parts.push(`[[${target}]]`);
+  return `- ${parts.join(" · ")}`;
+}
+
+/* Goal note key from a wikilink target: strip folder, .md, anchor and alias */
+function goalKeyFromLink(link) {
+  const raw = String(link || "")
+    .trim()
+    .replace(/^\[\[|\]\]$/g, "");
+  const bare = raw.split("#")[0].split("|")[0].trim();
+  return titleFromPath(bare);
 }
 
 function extractHappyEntries(content) {
@@ -509,6 +533,81 @@ function appendHappyEntry(content, entry) {
   const last = lines[lines.length - 1] || "";
   const sep = parseHappyLine(last) ? eol : eol + eol;
   return `${body}${sep}${line}${eol}`;
+}
+
+/* Entries linked to one goal, newest first */
+function happyEntriesForGoal(entries, goal) {
+  if (!goal) return [];
+  const key = titleFromPath(goal.path || goal.title || "");
+  if (!key) return [];
+  return sortHappyEntries(
+    (entries || []).filter((e) => e.target && goalKeyFromLink(e.target) === key)
+  );
+}
+
+/*
+ * Group entries by goal for the happy pane:
+ *   known goals (in the given order, only those with entries) →
+ *   linked goals that no longer resolve (missing: true) → 随手记 (loose).
+ */
+function buildHappyGroups(entries, goals) {
+  const byKey = new Map();
+  const knownOrder = [];
+  const unknownOrder = [];
+  for (const g of goals || []) {
+    const key = titleFromPath((g && (g.path || g.title)) || "");
+    if (!key || byKey.has(key)) continue;
+    byKey.set(key, { key, title: g.title || key, goal: g, entries: [] });
+    knownOrder.push(key);
+  }
+  const loose = { key: LOOSE_KEY, title: LOOSE_TITLE, goal: null, loose: true, entries: [] };
+  for (const e of entries || []) {
+    const key = e.target ? goalKeyFromLink(e.target) : "";
+    if (!key) {
+      loose.entries.push(e);
+      continue;
+    }
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, title: key, goal: null, missing: true, entries: [] };
+      byKey.set(key, group);
+      unknownOrder.push(key);
+    }
+    group.entries.push(e);
+  }
+  const groups = [];
+  for (const key of knownOrder) {
+    const g = byKey.get(key);
+    g.entries = sortHappyEntries(g.entries);
+    if (g.entries.length) groups.push(g);
+  }
+  for (const key of unknownOrder) {
+    const g = byKey.get(key);
+    g.entries = sortHappyEntries(g.entries);
+    groups.push(g);
+  }
+  loose.entries = sortHappyEntries(loose.entries);
+  if (loose.entries.length) groups.push(loose);
+  return groups;
+}
+
+/* Stable accent color per goal (Obsidian theme color variables) */
+const GOAL_COLOR_VARS = [
+  "--color-blue",
+  "--color-cyan",
+  "--color-green",
+  "--color-orange",
+  "--color-purple",
+  "--color-pink",
+  "--color-red",
+  "--color-yellow",
+];
+
+function goalColorVar(key) {
+  const s = String(key || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return GOAL_COLOR_VARS[h % GOAL_COLOR_VARS.length];
 }
 
 /* ── Goal creation ── */
@@ -708,7 +807,11 @@ class GoalView extends ItemView {
     this.showArchived = false;
     this.tab = "goals";
     this.drafts = {};
-    this.happyDraft = { text: "", date: "" };
+    this.happyDraft = { text: "", date: "", target: "" };
+    this.happyFilter = "";
+    this.expandedHappy = {};
+    this.prompt = null;
+    this.focusPrompt = false;
     this.focusHappyUntil = 0;
     this.renderSeq = 0;
     this.refreshTimer = null;
@@ -789,6 +892,7 @@ class GoalView extends ItemView {
     });
 
     const right = top.createDiv({ cls: "goal-topbar-right" });
+    const allGoals = [...active, ...archived];
     if (this.tab === "happy") {
       const openBtn = right.createEl("button", {
         cls: "goal-ghost-btn",
@@ -796,7 +900,7 @@ class GoalView extends ItemView {
         attr: { type: "button", title: this.plugin.happyFilePath() },
       });
       openBtn.addEventListener("click", () => this.plugin.openHappyFile());
-      this.renderHappy(wrap, happy.entries);
+      this.renderHappy(wrap, happy.entries, allGoals);
       return;
     }
     if (archived.length) {
@@ -839,21 +943,82 @@ class GoalView extends ItemView {
     }
     if (active.length) {
       const grid = wrap.createDiv({ cls: "goal-grid" });
-      for (const g of active) this.renderCard(grid, g, today);
+      for (const g of active) this.renderCard(grid, g, today, happy.entries, allGoals);
     }
 
     /* ── Archived goals ── */
     if (this.showArchived && archived.length) {
       wrap.createDiv({ cls: "goal-archive-title", text: `已归档 · ${archived.length}` });
       const agrid = wrap.createDiv({ cls: "goal-grid goal-grid-archived" });
-      for (const g of archived) this.renderCard(agrid, g, today);
+      for (const g of archived) this.renderCard(agrid, g, today, happy.entries, allGoals);
     }
   }
 
   /* ── 值得高兴 pane ── */
 
-  renderHappy(wrap, entries) {
-    const draft = this.happyDraft || (this.happyDraft = { text: "", date: "" });
+  targetLabel(target, goals) {
+    if (!target) return "不关联";
+    const key = goalKeyFromLink(target);
+    const g = (goals || []).find((x) => titleFromPath(x.path) === key);
+    return g ? g.title : key;
+  }
+
+  buildTargetPill(parent, { target, goals, onChange }) {
+    const btn = parent.createEl("button", {
+      cls: "goal-target-pill",
+      attr: { type: "button", "aria-label": "关联目标" },
+    });
+    let current = target || "";
+    const paint = () => {
+      btn.empty();
+      const dot = btn.createSpan({ cls: "goal-target-dot" });
+      if (current) dot.style.background = `var(${goalColorVar(goalKeyFromLink(current))})`;
+      else dot.addClass("is-loose");
+      btn.createSpan({ text: this.targetLabel(current, goals) });
+      btn.createSpan({ cls: "goal-target-caret", text: "▾" });
+    };
+    paint();
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = new Menu();
+      menu.addItem((item) =>
+        item
+          .setTitle("不关联")
+          .setChecked(!current)
+          .onClick(() => {
+            current = "";
+            paint();
+            onChange("");
+          })
+      );
+      if ((goals || []).length) menu.addSeparator();
+      for (const g of goals || []) {
+        const key = titleFromPath(g.path);
+        menu.addItem((item) =>
+          item
+            .setTitle(g.archived ? `${g.title}（已归档）` : g.title)
+            .setChecked(current === key)
+            .onClick(() => {
+              current = key;
+              paint();
+              onChange(key);
+            })
+        );
+      }
+      const rect = btn.getBoundingClientRect();
+      menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+    });
+    return btn;
+  }
+
+  renderHappy(wrap, entries, goals) {
+    const draft = this.happyDraft || (this.happyDraft = { text: "", date: "", target: "" });
+    if (typeof draft.target !== "string") draft.target = "";
+    if (!isDateStr(draft.date)) draft.date = localDate();
+    const groups = buildHappyGroups(entries, goals);
+    if (this.happyFilter && !groups.some((g) => g.key === this.happyFilter)) {
+      this.happyFilter = "";
+    }
 
     /* Quick add */
     const addCard = wrap.createDiv({ cls: "goal-happy-add" });
@@ -870,19 +1035,29 @@ class GoalView extends ItemView {
       cls: "goal-add-date goal-happy-date",
       attr: { type: "date", "aria-label": "日期（默认今天）" },
     });
-    if (!isDateStr(draft.date)) draft.date = localDate();
     dateInput.value = draft.date;
     dateInput.addEventListener("input", () => {
       draft.date = dateInput.value;
     });
-    const addBtn = addRow.createEl("button", {
-      cls: "goal-add-btn",
+
+    const assocRow = addCard.createDiv({ cls: "goal-happy-assoc-row" });
+    assocRow.createSpan({ cls: "goal-happy-assoc-label", text: "关联" });
+    this.buildTargetPill(assocRow, {
+      target: draft.target,
+      goals,
+      onChange: (v) => {
+        draft.target = v;
+      },
+    });
+    const addBtn = assocRow.createEl("button", {
+      cls: "goal-add-btn goal-happy-submit",
       text: "记下",
       attr: { type: "button" },
     });
+
     addCard.createDiv({
       cls: "goal-happy-tip",
-      text: `一句话就够，日期默认今天，可改成补记的那天。存到 ${this.plugin.happyFilePath()}`,
+      text: `回车即记，不关联也行；日期默认今天，可改成补记的那天。存到 ${this.plugin.happyFilePath()}`,
     });
     const submit = async () => {
       const text = textInput.value.trim();
@@ -891,7 +1066,11 @@ class GoalView extends ItemView {
         return;
       }
       addBtn.disabled = true;
-      const ok = await this.plugin.addHappyEntry(text, dateInput.value || localDate());
+      const ok = await this.plugin.addHappyEntry(
+        text,
+        dateInput.value || localDate(),
+        draft.target
+      );
       addBtn.disabled = false;
       if (ok) {
         draft.text = "";
@@ -914,28 +1093,60 @@ class GoalView extends ItemView {
       }
     });
 
-    /* Timeline */
-    const listCard = wrap.createDiv({ cls: "goal-happy-list" });
-    if (!entries.length) {
-      listCard.createDiv({
-        cls: "goal-happy-empty",
-        text: "还没有记下高兴的事。有了就写一句。",
+    /* Filter chips: 全部 + one per group (only groups with entries) */
+    if (groups.length) {
+      const chips = wrap.createDiv({ cls: "goal-happy-filters" });
+      chips.createSpan({ cls: "goal-happy-filter-label", text: "筛选" });
+      const allActive = !this.happyFilter;
+      const allChip = chips.createEl("button", {
+        cls: `goal-happy-chip goal-happy-chip-all${allActive ? " is-active" : ""}`,
+        attr: { type: "button", "aria-pressed": allActive ? "true" : "false" },
       });
+      allChip.createSpan({ text: "全部" });
+      allChip.createSpan({ cls: "goal-happy-chip-count", text: String(entries.length) });
+      allChip.addEventListener("click", () => {
+        this.happyFilter = "";
+        this.render();
+      });
+      for (const group of groups) {
+        const active = this.happyFilter === group.key;
+        const chip = chips.createEl("button", {
+          cls: `goal-happy-chip${active ? " is-active" : ""}`,
+          attr: { type: "button", "aria-pressed": active ? "true" : "false" },
+        });
+        const dot = chip.createSpan({ cls: "goal-happy-chip-dot" });
+        if (group.loose) dot.addClass("is-loose");
+        else dot.style.background = `var(${goalColorVar(group.key)})`;
+        chip.createSpan({ text: group.title });
+        chip.createSpan({ cls: "goal-happy-chip-count", text: String(group.entries.length) });
+        chip.addEventListener("click", () => {
+          this.happyFilter = active ? "" : group.key;
+          this.render();
+        });
+      }
+    }
+
+    /* Grouped list */
+    if (!entries.length) {
+      wrap
+        .createDiv({ cls: "goal-happy-list" })
+        .createDiv({ cls: "goal-happy-empty", text: "还没有记下高兴的事。有了就写一句。" });
     } else {
-      let currentMonth = null;
-      for (const entry of entries) {
-        const monthKey = entry.date ? entry.date.slice(0, 7) : "";
-        if (monthKey !== currentMonth) {
-          currentMonth = monthKey;
-          const head = listCard.createDiv({ cls: "goal-happy-month" });
-          if (monthKey) {
-            const parts = monthKey.split("-");
-            head.setText(`${parts[0]} 年 ${Number(parts[1])} 月`);
-          } else {
-            head.setText("未标日期");
-          }
+      const visible = this.happyFilter
+        ? groups.filter((g) => g.key === this.happyFilter)
+        : groups;
+      for (const group of visible) {
+        const box = wrap.createDiv({ cls: "goal-happy-group" });
+        const head = box.createDiv({ cls: "goal-happy-group-head" });
+        const dot = head.createSpan({ cls: "goal-happy-group-dot" });
+        if (group.loose) dot.addClass("is-loose");
+        else dot.style.background = `var(${goalColorVar(group.key)})`;
+        head.createSpan({ cls: "goal-happy-group-title", text: group.title });
+        head.createSpan({ cls: "goal-happy-group-count", text: String(group.entries.length) });
+        if (group.missing) {
+          head.createSpan({ cls: "goal-happy-group-note", text: "目标未找到" });
         }
-        this.renderHappyRow(listCard, entry);
+        for (const entry of group.entries) this.renderHappyRow(box, entry, goals);
       }
     }
     wrap.createDiv({
@@ -949,7 +1160,7 @@ class GoalView extends ItemView {
     }
   }
 
-  renderHappyRow(list, entry) {
+  renderHappyRow(list, entry, goals) {
     const row = list.createDiv({ cls: "goal-happy-row" });
     const dateEl = row.createSpan({
       cls: "goal-happy-date-label",
@@ -978,6 +1189,14 @@ class GoalView extends ItemView {
         attr: { type: "text", "aria-label": "内容" },
       });
       tInput.value = entry.text;
+      let editTarget = entry.target || "";
+      this.buildTargetPill(row, {
+        target: editTarget,
+        goals,
+        onChange: (v) => {
+          editTarget = v;
+        },
+      });
       const saveBtn = row.createEl("button", {
         cls: "goal-happy-save",
         text: "保存",
@@ -998,6 +1217,7 @@ class GoalView extends ItemView {
         const ok = await this.plugin.updateHappyEntry(entry, {
           text,
           date: dInput.value,
+          target: editTarget,
         });
         saveBtn.disabled = false;
         if (ok) await this.render();
@@ -1038,7 +1258,7 @@ class GoalView extends ItemView {
     }).open();
   }
 
-  renderCard(parent, goal, today) {
+  renderCard(parent, goal, today, happyEntries = [], allGoals = []) {
     const card = parent.createDiv({
       cls: `goal-card${goal.archived ? " is-archived" : ""}`,
     });
@@ -1137,8 +1357,22 @@ class GoalView extends ItemView {
       const toggle = async (want) => {
         cb.disabled = true;
         const ok = await this.plugin.toggleMilestone(goal, ms, want);
-        if (!ok) cb.checked = !want;
         cb.disabled = false;
+        if (!ok) {
+          cb.checked = !want;
+          return;
+        }
+        if (want) {
+          this.prompt = {
+            goalPath: goal.path,
+            msId: ms.id || "",
+            text: ms.text || "",
+            date: localDate(),
+          };
+          this.focusPrompt = true;
+        } else if (this.prompt && this.prompt.goalPath === goal.path) {
+          this.prompt = null;
+        }
         await this.render();
       };
       cb.addEventListener("change", () => toggle(cb.checked));
@@ -1147,6 +1381,126 @@ class GoalView extends ItemView {
         cb.checked = !cb.checked;
         toggle(cb.checked);
       });
+    }
+
+    /*「记一笔」prompt: shown after ticking a milestone */
+    const p = this.prompt;
+    if (p && p.goalPath === goal.path) {
+      const box = card.createDiv({ cls: "goal-happy-prompt" });
+      box.createDiv({
+        cls: "goal-happy-prompt-title",
+        text: `达成${p.msId ? ` ${p.msId}` : ""} · 要记一笔吗？`,
+      });
+      const row = box.createDiv({ cls: "goal-happy-prompt-row" });
+      const pInput = row.createEl("input", {
+        cls: "goal-add-input",
+        attr: { type: "text", "aria-label": "值得高兴的内容" },
+      });
+      pInput.value = p.text;
+      pInput.addEventListener("input", () => {
+        p.text = pInput.value;
+      });
+      const skipBtn = row.createEl("button", {
+        cls: "goal-ghost-btn",
+        text: "不用",
+        attr: { type: "button" },
+      });
+      const okBtn = row.createEl("button", {
+        cls: "goal-add-btn goal-happy-prompt-ok",
+        text: "记一笔",
+        attr: { type: "button" },
+      });
+      box.createDiv({
+        cls: "goal-happy-prompt-hint",
+        text: `自动关联「${goal.title}」，写入「值得高兴」`,
+      });
+      const record = async () => {
+        const text = pInput.value.trim();
+        if (!text) {
+          pInput.focus();
+          return;
+        }
+        okBtn.disabled = true;
+        const ok = await this.plugin.addHappyEntry(text, p.date || localDate(), titleFromPath(goal.path));
+        okBtn.disabled = false;
+        if (!ok) return;
+        this.prompt = null;
+        await this.render();
+      };
+      skipBtn.addEventListener("click", () => {
+        this.prompt = null;
+        this.render();
+      });
+      okBtn.addEventListener("click", record);
+      pInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          record();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          this.prompt = null;
+          this.render();
+        }
+      });
+      if (this.focusPrompt) {
+        this.focusPrompt = false;
+        window.setTimeout(() => {
+          pInput.focus();
+          if (typeof pInput.select === "function") pInput.select();
+        }, 0);
+      }
+    }
+
+    /*「值得高兴」fold: linked entries for this goal */
+    const linked = happyEntriesForGoal(happyEntries, goal);
+    if (linked.length) {
+      const goalKey = titleFromPath(goal.path);
+      const isOpen = !!this.expandedHappy[goal.path];
+      const fold = card.createDiv({ cls: "goal-happy-fold" });
+      const head = fold.createDiv({ cls: "goal-happy-fold-head" });
+      const toggleBtn = head.createEl("button", {
+        cls: "goal-happy-fold-toggle",
+        attr: { type: "button", "aria-expanded": isOpen ? "true" : "false" },
+      });
+      const caret = toggleBtn.createSpan({ cls: "goal-happy-fold-caret" });
+      setIcon(caret, isOpen ? "chevron-down" : "chevron-right");
+      toggleBtn.createSpan({ text: "值得高兴" });
+      toggleBtn.createSpan({ cls: "goal-happy-fold-count", text: String(linked.length) });
+      toggleBtn.addEventListener("click", () => {
+        this.expandedHappy[goal.path] = !isOpen;
+        this.render();
+      });
+      const quickAdd = head.createEl("button", {
+        cls: "goal-happy-fold-add",
+        text: "+ 记一笔",
+        attr: { type: "button", title: "到「值得高兴」页签记一条，自动关联这个目标" },
+      });
+      quickAdd.addEventListener("click", () => {
+        this.happyDraft = { text: "", date: localDate(), target: goalKey };
+        this.happyFilter = "";
+        this.tab = "happy";
+        this.focusHappyUntil = Date.now() + 600;
+        this.render();
+      });
+      if (isOpen) {
+        const foldList = fold.createDiv({ cls: "goal-happy-fold-list" });
+        for (const entry of linked) {
+          const line = foldList.createEl("button", {
+            cls: "goal-happy-fold-row",
+            attr: { type: "button", "aria-label": `查看「${entry.text}」` },
+          });
+          line.createSpan({
+            cls: "goal-happy-fold-date",
+            text: entry.date ? entry.date.slice(5) : "—",
+          });
+          line.createSpan({ cls: "goal-happy-fold-text", text: entry.text });
+          line.addEventListener("click", () => {
+            this.happyFilter = goalKey;
+            this.tab = "happy";
+            this.render();
+          });
+        }
+      }
     }
 
     /* Add milestone */
@@ -1452,14 +1806,15 @@ class GoalMilestonePlugin extends Plugin {
     return await this.app.vault.create(path, buildHappySkeleton());
   }
 
-  async addHappyEntry(text, date = "") {
+  async addHappyEntry(text, date = "", target = "") {
     const clean = normalizeSpaces(text);
     if (!clean) return false;
     const day = isDateStr(date) ? date : localDate();
+    const link = normalizeSpaces(String(target || "").replace(/^\[\[|\]\]$/g, ""));
     try {
       const file = await this.ensureHappyFile();
       await this.app.vault.process(file, (content) =>
-        appendHappyEntry(content, { date: day, text: clean })
+        appendHappyEntry(content, { date: day, text: clean, target: link })
       );
     } catch (err) {
       new Notice(`写入失败：${err && err.message ? err.message : err}`);
@@ -1469,15 +1824,19 @@ class GoalMilestonePlugin extends Plugin {
     return true;
   }
 
-  async updateHappyEntry(entry, { text, date } = {}) {
+  async updateHappyEntry(entry, { text, date, target } = {}) {
     const clean = normalizeSpaces(text);
     if (!clean) return false;
     const day = isDateStr(date) ? date : entry.date || "";
-    const next = formatHappyLine({ date: day, text: clean });
+    const link = normalizeSpaces(
+      String(target === undefined ? entry.target || "" : target).replace(/^\[\[|\]\]$/g, "")
+    );
+    const next = formatHappyLine({ date: day, text: clean, target: link });
     try {
-      await this.editFile({ path: this.happyFilePath() }, (content) =>
+      const res = await this.editFile({ path: this.happyFilePath() }, (content) =>
         replaceLineRef(content, { line: entry.line, raw: entry.raw }, () => next)
       );
+      if (!res) return false;
     } catch (err) {
       new Notice(`保存失败：${err && err.message ? err.message : err}`);
       return false;
@@ -1488,9 +1847,10 @@ class GoalMilestonePlugin extends Plugin {
 
   async deleteHappyEntry(entry) {
     try {
-      await this.editFile({ path: this.happyFilePath() }, (content) =>
+      const res = await this.editFile({ path: this.happyFilePath() }, (content) =>
         removeLineRef(content, { line: entry.line, raw: entry.raw })
       );
+      if (!res) return false;
     } catch (err) {
       new Notice(`删除失败：${err && err.message ? err.message : err}`);
       return false;
@@ -1728,10 +2088,15 @@ GoalMilestonePlugin.model = {
   removeLineRef,
   parseHappyLine,
   formatHappyLine,
+  goalKeyFromLink,
   extractHappyEntries,
   sortHappyEntries,
   buildHappySkeleton,
   appendHappyEntry,
+  happyEntriesForGoal,
+  buildHappyGroups,
+  LOOSE_KEY,
+  goalColorVar,
   sanitizeTitle,
   goalFileName,
   buildGoalSkeleton,
