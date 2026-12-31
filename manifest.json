@@ -1,7 +1,7 @@
 {
   "id": "goal-milestone-tracker",
   "name": "目标里程碑",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.4.0",
   "description": "把短期目标与里程碑汇总成面板：读取 06-短期目标/ 里的目标笔记（frontmatter + ## 里程碑 复选框），显示进度与截止倒计时，点击即可勾选里程碑并写回原行；支持新建目标、添加里程碑。",
   "author": "八弟",

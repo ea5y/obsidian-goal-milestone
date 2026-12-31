@@ -389,6 +389,34 @@ function insertGoalIntoIndex(content, lineText, heading = "进行中") {
   });
 }
 
+/* Drop the index line that links to `title` (no-op when absent) */
+function removeGoalFromIndex(content, title) {
+  const target = titleFromPath(String(title || ""));
+  const text = String(content || "");
+  if (!target) return text;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const kept = [];
+  let removed = false;
+  for (const line of lines) {
+    let hit = false;
+    const re = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+    let m;
+    while ((m = re.exec(line))) {
+      if (titleFromPath(m[1].trim()) === target) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) {
+      removed = true;
+      continue;
+    }
+    kept.push(line);
+  }
+  return removed ? kept.join(eol) : text;
+}
+
 /* ── Goal creation ── */
 
 function sanitizeTitle(title) {
@@ -527,6 +555,56 @@ class NewGoalModal extends Modal {
   }
 }
 
+/* Generic confirm dialog; `danger` focuses 取消 and paints 确定 red */
+class ConfirmModal extends Modal {
+  constructor(app, opts = {}) {
+    super(app);
+    this.opts = {
+      title: "确认",
+      message: "",
+      confirmText: "确定",
+      danger: false,
+      onConfirm: null,
+      ...opts,
+    };
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    const { title, message, confirmText, danger, onConfirm } = this.opts;
+    contentEl.empty();
+    contentEl.addClass("goal-modal", "goal-confirm-modal");
+    contentEl.createEl("h2", { text: title });
+    if (message) contentEl.createEl("p", { cls: "goal-confirm-text", text: message });
+
+    const actions = contentEl.createDiv({ cls: "goal-modal-actions" });
+    const cancelBtn = actions.createEl("button", {
+      cls: "goal-modal-btn",
+      text: "取消",
+      attr: { type: "button" },
+    });
+    const okBtn = actions.createEl("button", {
+      cls: `goal-modal-btn ${danger ? "is-danger" : "is-primary"}`,
+      text: confirmText,
+      attr: { type: "button" },
+    });
+    cancelBtn.addEventListener("click", () => this.close());
+    okBtn.addEventListener("click", async () => {
+      okBtn.disabled = true;
+      try {
+        if (onConfirm) await onConfirm();
+      } finally {
+        this.close();
+      }
+    });
+    window.setTimeout(() => (danger ? cancelBtn : okBtn).focus(), 0);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 /* ── Goal view ── */
 
 class GoalView extends ItemView {
@@ -640,6 +718,17 @@ class GoalView extends ItemView {
     }
   }
 
+  confirmDelete(goal) {
+    const indexName = this.plugin.settings.indexFile || DEFAULT_SETTINGS.indexFile;
+    new ConfirmModal(this.app, {
+      title: `删除目标「${goal.title}」？`,
+      message: `会删除这个目标笔记文件，并从索引「${indexName}」里移除这一条。文件会进回收站（系统废纸篓或 Obsidian 的 .trash，取决于你的设置），需要时还能找回。`,
+      confirmText: "删除",
+      danger: true,
+      onConfirm: () => this.plugin.deleteGoal(goal),
+    }).open();
+  }
+
   renderCard(parent, goal, today) {
     const card = parent.createDiv({
       cls: `goal-card${goal.archived ? " is-archived" : ""}`,
@@ -680,6 +769,14 @@ class GoalView extends ItemView {
           .setIcon("file-text")
           .onClick(() => this.plugin.openGoal(goal))
       );
+      menu.addSeparator();
+      menu.addItem((item) => {
+        item
+          .setTitle("删除目标…")
+          .setIcon("trash-2")
+          .onClick(() => this.confirmDelete(goal));
+        if (typeof item.setWarning === "function") item.setWarning(true);
+      });
       menu.showAtMouseEvent(e);
     });
 
@@ -1109,6 +1206,44 @@ class GoalMilestonePlugin extends Plugin {
     return path;
   }
 
+  /* Delete a goal: drop its index line, then trash the note (recoverable) */
+  async deleteGoal(goal) {
+    const file = this.app.vault.getAbstractFileByPath(goal.path);
+    if (!(file instanceof TFile)) {
+      new Notice("找不到目标文件，已刷新。");
+      this.refreshViews();
+      return false;
+    }
+    const title = titleFromPath(goal.path);
+    let removedFromIndex = false;
+    const idx = this.app.vault.getAbstractFileByPath(this.indexFilePath());
+    if (idx instanceof TFile) {
+      try {
+        await this.app.vault.process(idx, (content) => {
+          const next = removeGoalFromIndex(content, title);
+          removedFromIndex = next !== content;
+          return next;
+        });
+      } catch (err) {
+        /* The index is a convenience; never block deletion on it */
+      }
+    }
+    try {
+      if (this.app.fileManager && typeof this.app.fileManager.trashFile === "function") {
+        await this.app.fileManager.trashFile(file);
+      } else {
+        await this.app.vault.trash(file, true);
+      }
+    } catch (err) {
+      new Notice(`删除失败：${err && err.message ? err.message : err}`);
+      this.refreshViews();
+      return false;
+    }
+    new Notice(`已删除目标「${goal.title}」${removedFromIndex ? "，并移出索引" : ""}`);
+    this.refreshViews();
+    return true;
+  }
+
   async openGoal(goal) {
     const file = this.app.vault.getAbstractFileByPath(goal.path);
     if (!(file instanceof TFile)) {
@@ -1160,6 +1295,7 @@ GoalMilestonePlugin.model = {
   insertIntoSection,
   insertMilestone,
   insertGoalIntoIndex,
+  removeGoalFromIndex,
   sanitizeTitle,
   goalFileName,
   buildGoalSkeleton,

@@ -294,6 +294,39 @@ test("insertGoalIntoIndex: appends under 进行中", () => {
   assert.equal(m.insertGoalIntoIndex("# 其他\n", "- [[x]]"), "# 其他\n");
 });
 
+test("removeGoalFromIndex: drops only the matching link line", () => {
+  const index = [
+    "# 短期目标",
+    "",
+    "## 进行中",
+    "",
+    "- [[2027-01 自媒体流程跑通]] · 截止 2027-03-31",
+    "- [[2027-02 第二个目标]] · 截止 2027-04-30",
+    "",
+    "## 已归档",
+    "",
+    "- [[2026-12 债务清单核对|债务核对]]",
+    "",
+  ].join("\n");
+  const out = m.removeGoalFromIndex(index, "2027-01 自媒体流程跑通");
+  assert.ok(!out.includes("自媒体流程跑通"));
+  assert.ok(out.includes("- [[2027-02 第二个目标]] · 截止 2027-04-30"));
+  assert.ok(out.includes("- [[2026-12 债务清单核对|债务核对]]"));
+
+  /* path / .md / alias forms all resolve to the same note */
+  assert.equal(
+    m.removeGoalFromIndex("- [[06-短期目标/2027-01 自媒体流程跑通.md|跑通]]\n- [[另一个]]\n", "2027-01 自媒体流程跑通"),
+    "- [[另一个]]\n"
+  );
+
+  /* Absent → untouched (and CRLF preserved when removing) */
+  assert.equal(m.removeGoalFromIndex("# x\n\n- [[a]]\n", "b"), "# x\n\n- [[a]]\n");
+  assert.equal(
+    m.removeGoalFromIndex("# x\r\n- [[a]]\r\n- [[b]]\r\n", "a"),
+    "# x\r\n- [[b]]\r\n"
+  );
+});
+
 test("buildGoalSkeleton: parses back into a valid goal", () => {
   const text = m.buildGoalSkeleton({
     start: "2026-12-31",

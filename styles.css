@@ -497,6 +497,24 @@
   cursor: default;
 }
 
+.goal-confirm-text {
+  margin: 0 0 16px;
+  color: var(--text-muted);
+  font-size: 0.9em;
+  line-height: 1.6;
+}
+
+.goal-modal-btn.is-danger {
+  border: none;
+  background: var(--color-red);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.goal-modal-btn.is-danger:hover {
+  filter: brightness(0.92);
+}
+
 /* ── Mobile ── */
 
 .is-mobile .goal-container {
