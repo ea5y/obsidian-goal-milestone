@@ -1,0 +1,1168 @@
+"use strict";
+
+/*
+ * 目标里程碑 — Obsidian 插件
+ *
+ * 数据源：目标目录（默认 06-短期目标）里的目标笔记。
+ *   - 每个目标一个 Markdown 文件，frontmatter 带 类型: 短期目标 / 状态 / 开始 / 截止
+ *   - 里程碑写在 `## 里程碑` 下的 `- [ ] M1 · 2027-01-31 · 可验收的节点`
+ * 文件是唯一真实来源：插件不保存自己的目标数据，只改写你操作的那一行 / 新建目标文件。
+ */
+
+const {
+  Plugin,
+  ItemView,
+  PluginSettingTab,
+  Setting,
+  Menu,
+  Modal,
+  Notice,
+  TFile,
+  normalizePath,
+  setIcon,
+} = require("obsidian");
+
+const VIEW_TYPE = "goal-milestone-view";
+
+const DEFAULT_SETTINGS = {
+  goalFolder: "06-短期目标",
+  excludeFolders: ["06-短期目标/模板"],
+  milestoneHeading: "里程碑",
+  maxActiveGoals: 3,
+  indexFile: "短期目标.md",
+};
+
+const STATUS_ACTIVE = "进行中";
+const STATUS_DONE = "已达成";
+const STATUS_DROPPED = "已放弃";
+
+const STATUS_ALIASES = {
+  "进行中": STATUS_ACTIVE,
+  "已达成": STATUS_DONE,
+  "达成": STATUS_DONE,
+  "已完成": STATUS_DONE,
+  "已放弃": STATUS_DROPPED,
+  "放弃": STATUS_DROPPED,
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MILESTONE_LINE = /^- \[([ xX])\] (.+)$/;
+const MILESTONE_ID_RE = /^[Mm](\d+)$/;
+
+/* ── Small helpers ── */
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/* Local calendar date (YYYY-MM-DD), offset by N days — never UTC */
+function localDate(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+/* Whole days between two local YYYY-MM-DD dates (to − from) */
+function diffDays(from, to) {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000);
+}
+
+function isDateStr(s) {
+  return typeof s === "string" && DATE_RE.test(s);
+}
+
+/* 2027-01-31 → 1月31日 */
+function shortDate(dateStr) {
+  const [, m, d] = dateStr.split("-");
+  return `${parseInt(m, 10)}月${parseInt(d, 10)}日`;
+}
+
+function normalizeSpaces(s) {
+  return String(s || "").replace(/\s+/g, " ").trim();
+}
+
+function cleanHeading(title) {
+  return String(title || "").trim();
+}
+
+/* ── Goal file model ── */
+
+class ConflictError extends Error {}
+
+/* Minimal frontmatter reader: flat `key: value` pairs, quotes stripped */
+function parseFrontmatter(content) {
+  const text = String(content || "").replace(/^\uFEFF/, "");
+  const lines = text.split(/\r?\n/);
+  if (!lines.length || lines[0].trim() !== "---") return { data: {}, bodyStart: 0 };
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === "---") {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return { data: {}, bodyStart: 0 };
+  const data = {};
+  for (let i = 1; i < end; i++) {
+    const m = lines[i].match(/^([^\s:#][^:]*):\s*(.*)$/);
+    if (!m) continue;
+    const key = m[1].trim();
+    let val = m[2].trim();
+    if (
+      val.length >= 2 &&
+      ((val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'")))
+    ) {
+      val = val.slice(1, -1);
+    }
+    data[key] = val;
+  }
+  return { data, bodyStart: end + 1 };
+}
+
+function normalizeStatus(raw) {
+  const s = String(raw || "").trim();
+  return STATUS_ALIASES[s] || STATUS_ACTIVE;
+}
+
+/* Find a heading section: heading index, level and exclusive end */
+function findHeadingSection(lines, heading) {
+  const h = cleanHeading(heading);
+  if (!h) return null;
+  const hre = new RegExp(`^(#{1,6})\\s+${escapeRegExp(h)}\\s*$`);
+  const headingIdx = lines.findIndex((l) => hre.test(l));
+  if (headingIdx < 0) return null;
+  const level = (lines[headingIdx].match(/^#+/) || [""])[0].length;
+  let end = lines.length;
+  for (let i = headingIdx + 1; i < lines.length; i++) {
+    const hm = lines[i].match(/^(#{1,6})\s+/);
+    if (hm && hm[1].length <= level) {
+      end = i;
+      break;
+    }
+  }
+  return { headingIdx, level, end };
+}
+
+/* "M1 · 2027-01-31 · 语音转写方案定稿" → { id, date, text } */
+function parseMilestoneBody(body) {
+  const parts = String(body || "")
+    .split("·")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let id = null;
+  let date = null;
+  let i = 0;
+  for (; i < parts.length; i++) {
+    const p = parts[i];
+    if (id === null && MILESTONE_ID_RE.test(p)) {
+      id = `M${parseInt(p.slice(1), 10)}`;
+      continue;
+    }
+    if (date === null && isDateStr(p)) {
+      date = p;
+      continue;
+    }
+    break;
+  }
+  return { id, date, text: parts.slice(i).join(" · ") };
+}
+
+/* Parse one milestone checkbox line */
+function parseMilestoneLine(raw) {
+  const m = String(raw || "").match(MILESTONE_LINE);
+  if (!m) return null;
+  return { done: m[1] !== " ", ...parseMilestoneBody(m[2]) };
+}
+
+function formatMilestoneBody({ id, date, text }) {
+  const parts = [];
+  if (id) parts.push(id);
+  if (date) parts.push(date);
+  const t = normalizeSpaces(text);
+  if (t) parts.push(t);
+  return parts.join(" · ");
+}
+
+function formatMilestoneLine(ms) {
+  return `- [${ms.done ? "x" : " "}] ${formatMilestoneBody(ms)}`;
+}
+
+/* Checkbox flip only — the rest of the line stays byte-identical */
+function lineSetMilestoneDone(raw, done) {
+  if (!MILESTONE_LINE.test(raw)) return raw;
+  return raw.replace(/^- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
+}
+
+/* Next free milestone id (M1, M2, …) */
+function nextMilestoneId(milestones) {
+  let max = 0;
+  for (const ms of milestones || []) {
+    if (!ms.id) continue;
+    const n = parseInt(String(ms.id).replace(/^[Mm]/, ""), 10);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `M${max + 1}`;
+}
+
+function extractStandard(text) {
+  const m = String(text || "").match(/^\*\*完成标准\*\*[ \t]*[：:][ \t]*(.*)$/m);
+  return m ? m[1].trim() : "";
+}
+
+function titleFromPath(path) {
+  const base = String(path || "").split("/").pop() || "";
+  return base.replace(/\.md$/i, "");
+}
+
+function inArchiveFolder(path, archiveFolder) {
+  if (!archiveFolder) return false;
+  const parts = String(path || "").split("/");
+  parts.pop();
+  return parts.includes(archiveFolder);
+}
+
+/* One goal note → goal object, or null when it is not a goal note */
+function extractGoal(content, opts = {}) {
+  const {
+    path = "",
+    milestoneHeading = DEFAULT_SETTINGS.milestoneHeading,
+    today = localDate(),
+    archiveFolder = "归档",
+    title = "",
+  } = opts;
+  const text = String(content || "");
+  const fm = parseFrontmatter(text);
+  const data = fm.data;
+  if (String(data["类型"] || "").trim() !== "短期目标") return null;
+
+  const status = normalizeStatus(data["状态"]);
+  const start = isDateStr(data["开始"]) ? data["开始"] : null;
+  const deadline = isDateStr(data["截止"]) ? data["截止"] : null;
+
+  const lines = text.split(/\r?\n/);
+  const milestones = [];
+  const sec = findHeadingSection(lines, milestoneHeading);
+  if (sec) {
+    for (let i = sec.headingIdx + 1; i < sec.end; i++) {
+      const ms = parseMilestoneLine(lines[i]);
+      if (!ms) continue;
+      milestones.push({ ...ms, raw: lines[i], line: i });
+    }
+  }
+
+  const total = milestones.length;
+  const done = milestones.filter((ms) => ms.done).length;
+  const percent = total ? Math.round((done / total) * 100) : 0;
+  const archived =
+    status === STATUS_DONE || status === STATUS_DROPPED || inArchiveFolder(path, archiveFolder);
+
+  return {
+    path,
+    title: title || titleFromPath(path),
+    status,
+    start,
+    deadline,
+    standard: extractStandard(text),
+    milestones,
+    total,
+    done,
+    percent,
+    daysLeft: deadline ? diffDays(today, deadline) : null,
+    archived,
+  };
+}
+
+/* Active goals first by deadline (no deadline last), then by title */
+function sortGoals(goals) {
+  const far = "9999-12-31";
+  return [...(goals || [])].sort((a, b) => {
+    const ad = a.deadline || far;
+    const bd = b.deadline || far;
+    if (ad !== bd) return ad < bd ? -1 : 1;
+    return String(a.title).localeCompare(String(b.title), "zh");
+  });
+}
+
+/* Deadline badge text + tone for the card */
+function dueInfo(goal, today = localDate()) {
+  if (!goal || !goal.deadline) return null;
+  const days = diffDays(today, goal.deadline);
+  if (goal.archived) {
+    return { label: `截止 ${shortDate(goal.deadline)}`, tone: "muted", days };
+  }
+  if (days < 0) return { label: `超期 ${-days} 天`, tone: "overdue", days };
+  if (days === 0) return { label: "今天截止", tone: "soon", days };
+  if (days <= 7) return { label: `还剩 ${days} 天`, tone: "soon", days };
+  return { label: `还剩 ${days} 天`, tone: "normal", days };
+}
+
+/* ── Line-level edits (single line, verified before writing) ── */
+
+function replaceMilestoneLine(content, target, transform) {
+  const text = String(content || "");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  let idx = target.line;
+  if (!(idx >= 0 && idx < lines.length && lines[idx] === target.raw)) {
+    const matches = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] === target.raw) matches.push(i);
+    }
+    if (matches.length !== 1) throw new ConflictError("milestone line not found");
+    idx = matches[0];
+  }
+  const next = transform(lines[idx]);
+  if (next === lines[idx]) return { content: text, changed: false };
+  lines[idx] = next;
+  return { content: lines.join(eol), changed: true };
+}
+
+/*
+ * Insert a line at the end of a heading section: after its last line matching
+ * `lineRe`, else after the section's existing content (keeping one blank line
+ * between the heading and its first item). With `createHeading`, a missing
+ * section is appended to the end of the note.
+ */
+function insertIntoSection(content, heading, lineText, opts = {}) {
+  const { lineRe = null, createHeading = false } = opts;
+  const text = String(content || "");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const sec = findHeadingSection(lines, heading);
+
+  let insertAt;
+  if (sec) {
+    let lastIdx = -1;
+    if (lineRe) {
+      for (let i = sec.headingIdx + 1; i < sec.end; i++) {
+        if (lineRe.test(lines[i])) lastIdx = i;
+      }
+    }
+    if (lastIdx >= 0) {
+      insertAt = lastIdx + 1;
+      lines.splice(insertAt, 0, lineText);
+    } else {
+      const hasBody = lines
+        .slice(sec.headingIdx + 1, sec.end)
+        .some((l) => l.trim() !== "");
+      if (!hasBody) {
+        /* Empty section: heading, blank line, the new item, then what followed */
+        lines.splice(sec.headingIdx + 1, 0, "", lineText);
+      } else {
+        insertAt = sec.end;
+        while (insertAt - 1 > sec.headingIdx && lines[insertAt - 1].trim() === "") insertAt--;
+        lines.splice(insertAt, 0, lineText);
+      }
+    }
+  } else {
+    if (!createHeading) return text;
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length) lines.push("");
+    lines.push(`## ${cleanHeading(heading)}`);
+    lines.push("");
+    lines.push(lineText);
+  }
+
+  let out = lines.join(eol);
+  if (text.endsWith("\n") && !out.endsWith(eol)) out += eol;
+  return out;
+}
+
+/* Add one milestone line under the milestone heading (creates it if missing) */
+function insertMilestone(content, heading, lineText) {
+  return insertIntoSection(content, heading, lineText, {
+    lineRe: MILESTONE_LINE,
+    createHeading: true,
+  });
+}
+
+/* Add a goal link under `## 进行中` in the index note (no-op if missing) */
+function insertGoalIntoIndex(content, lineText, heading = "进行中") {
+  return insertIntoSection(content, heading, lineText, {
+    lineRe: /^\s*[-*]\s+/,
+    createHeading: false,
+  });
+}
+
+/* ── Goal creation ── */
+
+function sanitizeTitle(title) {
+  return normalizeSpaces(
+    String(title || "")
+      .replace(/[\\/:*?"<>|#^[\]]/g, "")
+      .trim()
+  ).replace(/[. ]+$/g, "");
+}
+
+function goalFileName(title, startDate) {
+  const month = String(startDate || localDate()).slice(0, 7);
+  return `${month} ${title}.md`;
+}
+
+function buildGoalSkeleton({ start = localDate(), deadline = "", standard = "" } = {}) {
+  const std = normalizeSpaces(standard);
+  return [
+    "---",
+    "类型: 短期目标",
+    "状态: 进行中",
+    `开始: "${start}"`,
+    deadline ? `截止: ${deadline}` : "截止:",
+    "---",
+    "",
+    std ? `**完成标准**：${std}` : "**完成标准**：",
+    "",
+    "## 里程碑",
+    "",
+    "## 进展与复盘",
+    "",
+  ].join("\n");
+}
+
+/* ── New goal modal ── */
+
+class NewGoalModal extends Modal {
+  constructor(app, plugin, onCreated) {
+    super(app);
+    this.plugin = plugin;
+    this.onCreated = onCreated;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("goal-modal");
+    contentEl.createEl("h2", { text: "新建目标" });
+
+    const nameField = contentEl.createDiv({ cls: "goal-modal-field" });
+    nameField.createEl("label", {
+      text: "目标名称（写结果，不写动作）",
+      attr: { for: "goal-new-title" },
+    });
+    const nameInput = nameField.createEl("input", {
+      cls: "goal-modal-input",
+      attr: {
+        id: "goal-new-title",
+        type: "text",
+        placeholder: "例如：自媒体流程跑通",
+      },
+    });
+
+    const deadlineField = contentEl.createDiv({ cls: "goal-modal-field" });
+    deadlineField.createEl("label", {
+      text: "截止日期（可选）",
+      attr: { for: "goal-new-deadline" },
+    });
+    const deadlineInput = deadlineField.createEl("input", {
+      cls: "goal-modal-input",
+      attr: { id: "goal-new-deadline", type: "date" },
+    });
+
+    const standardField = contentEl.createDiv({ cls: "goal-modal-field" });
+    standardField.createEl("label", {
+      text: "完成标准（可选）",
+      attr: { for: "goal-new-standard" },
+    });
+    const standardInput = standardField.createEl("textarea", {
+      cls: "goal-modal-textarea",
+      attr: { id: "goal-new-standard", placeholder: "写到什么程度算达成" },
+    });
+
+    const errorEl = contentEl.createDiv({ cls: "goal-form-error" });
+    const actions = contentEl.createDiv({ cls: "goal-modal-actions" });
+    const cancelBtn = actions.createEl("button", {
+      cls: "goal-modal-btn",
+      text: "取消",
+      attr: { type: "button" },
+    });
+    const createBtn = actions.createEl("button", {
+      cls: "goal-modal-btn is-primary",
+      text: "创建",
+      attr: { type: "button" },
+    });
+
+    const submit = async () => {
+      const title = nameInput.value.trim();
+      if (!title) {
+        errorEl.setText("请填写目标名称。");
+        nameInput.focus();
+        return;
+      }
+      errorEl.setText("");
+      createBtn.disabled = true;
+      let path = null;
+      try {
+        path = await this.plugin.createGoal({
+          title,
+          deadline: deadlineInput.value,
+          standard: standardInput.value,
+        });
+      } catch (err) {
+        errorEl.setText(`创建失败：${err && err.message ? err.message : err}`);
+      }
+      createBtn.disabled = false;
+      if (path) {
+        this.close();
+        if (this.onCreated) this.onCreated(path);
+      }
+    };
+
+    cancelBtn.addEventListener("click", () => this.close());
+    createBtn.addEventListener("click", submit);
+    nameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+    window.setTimeout(() => nameInput.focus(), 0);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+/* ── Goal view ── */
+
+class GoalView extends ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.showArchived = false;
+    this.drafts = {};
+    this.renderSeq = 0;
+    this.refreshTimer = null;
+  }
+
+  getViewType() {
+    return VIEW_TYPE;
+  }
+
+  getDisplayText() {
+    return "目标";
+  }
+
+  getIcon() {
+    return "target";
+  }
+
+  async onOpen() {
+    await this.render();
+  }
+
+  async onClose() {
+    window.clearTimeout(this.refreshTimer);
+  }
+
+  requestRefresh() {
+    window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => this.render(), 150);
+  }
+
+  async render() {
+    const seq = ++this.renderSeq;
+    const { active, archived } = await this.plugin.loadGoals();
+    if (seq !== this.renderSeq) return;
+
+    const container = this.containerEl.children[1];
+    container.empty();
+    const wrap = container.createDiv({ cls: "goal-container" });
+
+    /* ── Top bar ── */
+    const top = wrap.createDiv({ cls: "goal-topbar" });
+    const left = top.createDiv({ cls: "goal-topbar-left" });
+    left.createEl("span", { cls: "goal-topbar-title", text: "短期目标" });
+    let totalMs = 0;
+    let doneMs = 0;
+    for (const g of active) {
+      totalMs += g.total;
+      doneMs += g.done;
+    }
+    left.createEl("span", {
+      cls: "goal-summary",
+      text: `进行中 ${active.length} · 里程碑 ${doneMs}/${totalMs}`,
+    });
+
+    const right = top.createDiv({ cls: "goal-topbar-right" });
+    if (archived.length) {
+      const archivedBtn = right.createEl("button", {
+        cls: `goal-ghost-btn${this.showArchived ? " is-active" : ""}`,
+        text: this.showArchived ? "隐藏已归档" : `已归档 ${archived.length}`,
+        attr: { type: "button", "aria-pressed": this.showArchived ? "true" : "false" },
+      });
+      archivedBtn.addEventListener("click", () => {
+        this.showArchived = !this.showArchived;
+        this.render();
+      });
+    }
+    const newBtn = right.createEl("button", {
+      cls: "goal-new-btn",
+      text: "新建目标",
+      attr: { type: "button" },
+    });
+    newBtn.addEventListener("click", () => {
+      new NewGoalModal(this.app, this.plugin, () => this.render()).open();
+    });
+
+    /* ── Over-parallel warning ── */
+    const maxActive = Number(this.plugin.settings.maxActiveGoals) || 0;
+    if (maxActive > 0 && active.length > maxActive) {
+      wrap.createDiv({
+        cls: "goal-warn",
+        text: `进行中的目标有 ${active.length} 个，超过建议的 ${maxActive} 个。先收尾一个，再开新的。`,
+      });
+    }
+
+    /* ── Active goals ── */
+    const today = localDate();
+    if (!active.length && !(this.showArchived && archived.length)) {
+      wrap.createDiv({
+        cls: "goal-empty",
+        text: "还没有进行中的目标。点「新建目标」，或在 06-短期目标/ 里用模板建一个。",
+      });
+      return;
+    }
+    if (active.length) {
+      const grid = wrap.createDiv({ cls: "goal-grid" });
+      for (const g of active) this.renderCard(grid, g, today);
+    }
+
+    /* ── Archived goals ── */
+    if (this.showArchived && archived.length) {
+      wrap.createDiv({ cls: "goal-archive-title", text: `已归档 · ${archived.length}` });
+      const agrid = wrap.createDiv({ cls: "goal-grid goal-grid-archived" });
+      for (const g of archived) this.renderCard(agrid, g, today);
+    }
+  }
+
+  renderCard(parent, goal, today) {
+    const card = parent.createDiv({
+      cls: `goal-card${goal.archived ? " is-archived" : ""}`,
+    });
+
+    const head = card.createDiv({ cls: "goal-card-head" });
+    const titleWrap = head.createDiv({ cls: "goal-card-title-wrap" });
+    titleWrap.createEl("div", { cls: "goal-card-title", text: goal.title });
+
+    const meta = titleWrap.createDiv({ cls: "goal-card-meta" });
+    const due = dueInfo(goal, today);
+    if (due) {
+      const badge = meta.createSpan({ cls: `goal-badge is-${due.tone}` });
+      setIcon(badge.createSpan({ cls: "goal-badge-icon" }), "calendar");
+      badge.createSpan({ text: due.label });
+    }
+    if (goal.status === STATUS_DONE) {
+      const badge = meta.createSpan({ cls: "goal-badge is-done" });
+      setIcon(badge.createSpan({ cls: "goal-badge-icon" }), "check-circle");
+      badge.createSpan({ text: "已达成" });
+    } else if (goal.status === STATUS_DROPPED) {
+      meta.createSpan({ cls: "goal-badge is-dropped", text: "已放弃" });
+    } else if (goal.archived) {
+      meta.createSpan({ cls: "goal-badge is-muted", text: "已归档" });
+    }
+
+    const menuBtn = head.createEl("button", {
+      cls: "goal-menu",
+      attr: { type: "button", "aria-label": "更多" },
+    });
+    setIcon(menuBtn, "more-horizontal");
+    menuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = new Menu();
+      menu.addItem((item) =>
+        item
+          .setTitle("打开目标文件")
+          .setIcon("file-text")
+          .onClick(() => this.plugin.openGoal(goal))
+      );
+      menu.showAtMouseEvent(e);
+    });
+
+    if (goal.standard) {
+      const std = card.createDiv({ cls: "goal-standard" });
+      std.createSpan({ cls: "goal-standard-label", text: "完成标准：" });
+      std.createSpan({ text: goal.standard });
+    }
+
+    /* Progress */
+    const prog = card.createDiv({ cls: "goal-progress" });
+    const bar = prog.createDiv({ cls: "goal-progress-bar" });
+    const fill = bar.createDiv({
+      cls: `goal-progress-fill${goal.total && goal.percent === 100 ? " is-complete" : ""}`,
+    });
+    fill.style.width = `${goal.percent}%`;
+    prog.createDiv({
+      cls: "goal-progress-text",
+      text: goal.total ? `${goal.done}/${goal.total} · ${goal.percent}%` : "还没有里程碑",
+    });
+
+    /* Milestones */
+    const list = card.createDiv({ cls: "goal-ms-list" });
+    if (!goal.milestones.length) {
+      list.createDiv({ cls: "goal-ms-empty", text: "在下面加第一个里程碑。" });
+    }
+    for (const ms of goal.milestones) {
+      const row = list.createDiv({ cls: `goal-ms${ms.done ? " is-done" : ""}` });
+      const cb = row.createEl("input", {
+        cls: "goal-ms-check",
+        attr: {
+          type: "checkbox",
+          "aria-label": `里程碑 ${ms.id || ""}`.trim(),
+        },
+      });
+      cb.checked = ms.done;
+
+      const main = row.createDiv({ cls: "goal-ms-main" });
+      if (ms.id) main.createSpan({ cls: "goal-ms-id", text: ms.id });
+      main.createSpan({ cls: "goal-ms-text", text: ms.text || "（空）" });
+      if (ms.date) {
+        const overdue = !ms.done && !goal.archived && ms.date < today;
+        main.createSpan({
+          cls: `goal-ms-date${overdue ? " is-overdue" : ""}`,
+          text: shortDate(ms.date),
+        });
+      }
+
+      const toggle = async (want) => {
+        cb.disabled = true;
+        const ok = await this.plugin.toggleMilestone(goal, ms, want);
+        if (!ok) cb.checked = !want;
+        cb.disabled = false;
+        await this.render();
+      };
+      cb.addEventListener("change", () => toggle(cb.checked));
+      row.addEventListener("click", (e) => {
+        if (e.target === cb) return;
+        cb.checked = !cb.checked;
+        toggle(cb.checked);
+      });
+    }
+
+    /* Add milestone */
+    const draft = this.drafts[goal.path] || (this.drafts[goal.path] = { text: "", date: "" });
+    const addRow = card.createDiv({ cls: "goal-add-row" });
+    const textInput = addRow.createEl("input", {
+      cls: "goal-add-input",
+      attr: { type: "text", placeholder: "添加里程碑…" },
+    });
+    textInput.value = draft.text;
+    textInput.addEventListener("input", () => {
+      draft.text = textInput.value;
+    });
+    const dateInput = addRow.createEl("input", {
+      cls: "goal-add-date",
+      attr: { type: "date", "aria-label": "里程碑日期（可选）" },
+    });
+    dateInput.value = draft.date;
+    dateInput.addEventListener("input", () => {
+      draft.date = dateInput.value;
+    });
+    const addBtn = addRow.createEl("button", {
+      cls: "goal-add-btn",
+      text: "添加",
+      attr: { type: "button" },
+    });
+    const submit = async () => {
+      const text = textInput.value.trim();
+      if (!text) {
+        textInput.focus();
+        return;
+      }
+      addBtn.disabled = true;
+      const ok = await this.plugin.addMilestone(goal, text, dateInput.value || "");
+      addBtn.disabled = false;
+      if (ok) {
+        draft.text = "";
+        draft.date = "";
+        await this.render();
+      }
+    };
+    addBtn.addEventListener("click", submit);
+    textInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+  }
+}
+
+/* ── Settings Tab ── */
+
+class GoalSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  async save() {
+    await this.plugin.saveSettings();
+    this.plugin.refreshViews();
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    containerEl.createEl("h2", { text: "目标里程碑 — 设置" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "目标就住在笔记里：每个目标一个 Markdown 文件，frontmatter 写 类型: 短期目标 / 状态 / 开始 / 截止，里程碑写在 ## 里程碑 下的 - [ ] 行。",
+    });
+
+    new Setting(containerEl)
+      .setName("目标目录")
+      .setDesc("只扫描这个目录下的目标笔记（含 归档/ 子目录）。")
+      .addText((text) =>
+        text
+          .setPlaceholder("06-短期目标")
+          .setValue(this.plugin.settings.goalFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.goalFolder = value.trim() || DEFAULT_SETTINGS.goalFolder;
+            await this.save();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("排除目录")
+      .setDesc("每行一个目录路径，扫描时跳过（模板目录等）。")
+      .addTextArea((text) =>
+        text
+          .setPlaceholder("06-短期目标/模板")
+          .setValue((this.plugin.settings.excludeFolders || []).join("\n"))
+          .onChange(async (value) => {
+            this.plugin.settings.excludeFolders = value
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            await this.save();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("里程碑标题")
+      .setDesc("目标文件里放里程碑的小节标题（默认「里程碑」，即 ## 里程碑）。")
+      .addText((text) =>
+        text
+          .setPlaceholder("里程碑")
+          .setValue(this.plugin.settings.milestoneHeading)
+          .onChange(async (value) => {
+            this.plugin.settings.milestoneHeading =
+              value.trim() || DEFAULT_SETTINGS.milestoneHeading;
+            await this.save();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("并行目标上限")
+      .setDesc("进行中的目标超过这个数量时在面板顶部提示；填 0 关闭提示。")
+      .addText((text) =>
+        text
+          .setPlaceholder("3")
+          .setValue(String(this.plugin.settings.maxActiveGoals))
+          .onChange(async (value) => {
+            const n = parseInt(value, 10);
+            this.plugin.settings.maxActiveGoals = Number.isFinite(n) && n >= 0 ? n : 3;
+            await this.save();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("索引文件")
+      .setDesc("目标目录里的索引文件名；新建目标时会把双链插到它的「## 进行中」小节末尾，文件不存在就跳过。")
+      .addText((text) =>
+        text
+          .setPlaceholder("短期目标.md")
+          .setValue(this.plugin.settings.indexFile)
+          .onChange(async (value) => {
+            this.plugin.settings.indexFile = value.trim() || DEFAULT_SETTINGS.indexFile;
+            await this.save();
+          })
+      );
+  }
+}
+
+/* ── Main Plugin ── */
+
+class GoalMilestonePlugin extends Plugin {
+  async onload() {
+    await this.loadSettings();
+
+    this.registerView(VIEW_TYPE, (leaf) => new GoalView(leaf, this));
+
+    this.addRibbonIcon("target", "目标里程碑", () => this.activateView());
+
+    this.addCommand({
+      id: "open-goal-milestone",
+      name: "打开目标面板",
+      callback: () => this.activateView(),
+    });
+
+    this.addCommand({
+      id: "new-goal",
+      name: "新建目标",
+      callback: () => new NewGoalModal(this.app, this).open(),
+    });
+
+    this.addSettingTab(new GoalSettingTab(this.app, this));
+
+    this.registerHoverLinkSource(VIEW_TYPE, {
+      display: "目标里程碑",
+      defaultMod: true,
+    });
+
+    /* Live reload: goal notes are the source of truth */
+    this.registerEvent(this.app.vault.on("modify", (f) => this.onVaultChange(f.path)));
+    this.registerEvent(this.app.vault.on("create", (f) => this.onVaultChange(f.path)));
+    this.registerEvent(this.app.vault.on("delete", (f) => this.onVaultChange(f.path)));
+    this.registerEvent(
+      this.app.vault.on("rename", (f, oldPath) => this.onVaultChange(f.path, oldPath))
+    );
+  }
+
+  async activateView() {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE)[0];
+    if (!leaf) {
+      leaf = workspace.getLeaf("tab");
+      await leaf.setViewState({ type: VIEW_TYPE, active: true });
+    }
+    workspace.revealLeaf(leaf);
+  }
+
+  onunload() {}
+
+  async loadSettings() {
+    const saved = (await this.loadData()) || {};
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      excludeFolders: Array.isArray(saved.excludeFolders)
+        ? saved.excludeFolders
+        : [...DEFAULT_SETTINGS.excludeFolders],
+      maxActiveGoals:
+        saved.maxActiveGoals === undefined
+          ? DEFAULT_SETTINGS.maxActiveGoals
+          : Number(saved.maxActiveGoals) || 0,
+    };
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
+  }
+
+  /* ── Scanning ── */
+
+  goalFolderPath() {
+    return normalizePath(String(this.settings.goalFolder || ""));
+  }
+
+  indexFilePath() {
+    const folder = this.goalFolderPath();
+    const name = this.settings.indexFile || DEFAULT_SETTINGS.indexFile;
+    return normalizePath(folder ? `${folder}/${name}` : name);
+  }
+
+  isGoalPath(path) {
+    if (!path || !path.endsWith(".md")) return false;
+    const folder = this.goalFolderPath();
+    if (folder && !(path === folder || path.startsWith(`${folder}/`))) return false;
+    for (const ex of this.settings.excludeFolders || []) {
+      const p = normalizePath(String(ex)).replace(/\/+$/, "");
+      if (p && (path === p || path.startsWith(`${p}/`))) return false;
+    }
+    return true;
+  }
+
+  isRelevantPath(path) {
+    if (!path) return false;
+    return this.isGoalPath(path) || path === this.indexFilePath();
+  }
+
+  async loadGoals() {
+    const files = this.app.vault.getMarkdownFiles().filter((f) => this.isGoalPath(f.path));
+    const contents = await Promise.all(
+      files.map(async (f) => {
+        try {
+          return await this.app.vault.cachedRead(f);
+        } catch (err) {
+          return null;
+        }
+      })
+    );
+    const goals = [];
+    for (let i = 0; i < files.length; i++) {
+      if (contents[i] == null) continue;
+      const goal = extractGoal(contents[i], {
+        path: files[i].path,
+        milestoneHeading: this.settings.milestoneHeading,
+        today: localDate(),
+      });
+      if (goal) goals.push(goal);
+    }
+    const sorted = sortGoals(goals);
+    return {
+      active: sorted.filter((g) => !g.archived),
+      archived: sorted.filter((g) => g.archived),
+    };
+  }
+
+  /* ── Writing (single line, atomic per file) ── */
+
+  async editFile(target, edit) {
+    const file = this.app.vault.getAbstractFileByPath(target.path);
+    if (!(file instanceof TFile)) {
+      new Notice("找不到目标文件，已刷新。");
+      this.refreshViews();
+      return null;
+    }
+    let conflict = false;
+    let result = null;
+    await this.app.vault.process(file, (content) => {
+      try {
+        const r = edit(content);
+        result = r;
+        return r.content;
+      } catch (err) {
+        if (err instanceof ConflictError) {
+          conflict = true;
+          return content;
+        }
+        throw err;
+      }
+    });
+    if (conflict) {
+      new Notice("目标文件已变化，已刷新。");
+      this.refreshViews();
+      return null;
+    }
+    return result;
+  }
+
+  async toggleMilestone(goal, ms, done) {
+    const result = await this.editFile(goal, (content) =>
+      replaceMilestoneLine(content, { line: ms.line, raw: ms.raw }, (raw) =>
+        lineSetMilestoneDone(raw, done)
+      )
+    );
+    this.refreshViews();
+    return !!result;
+  }
+
+  async addMilestone(goal, text, date = "") {
+    const clean = normalizeSpaces(text);
+    if (!clean) return false;
+    const id = nextMilestoneId(goal.milestones);
+    const line = formatMilestoneLine({
+      id,
+      date: isDateStr(date) ? date : null,
+      text: clean,
+      done: false,
+    });
+    const result = await this.editFile(goal, (content) => ({
+      content: insertMilestone(content, this.settings.milestoneHeading, line),
+    }));
+    this.refreshViews();
+    return !!result;
+  }
+
+  async registerInIndex(title, deadline) {
+    const file = this.app.vault.getAbstractFileByPath(this.indexFilePath());
+    if (!(file instanceof TFile)) return;
+    const line = `- [[${title}]]${deadline ? ` · 截止 ${deadline}` : ""}`;
+    try {
+      await this.app.vault.process(file, (content) => insertGoalIntoIndex(content, line));
+    } catch (err) {
+      /* The index is a convenience; never block goal creation on it */
+    }
+  }
+
+  async createGoal({ title, deadline = "", standard = "" } = {}) {
+    const clean = sanitizeTitle(title);
+    if (!clean) return null;
+    const start = localDate();
+    const folder = this.goalFolderPath();
+    const name = goalFileName(clean, start);
+    const path = normalizePath(folder ? `${folder}/${name}` : name);
+    if (this.app.vault.getAbstractFileByPath(path)) {
+      new Notice(`已存在同名目标：${name}`);
+      return null;
+    }
+    if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
+      await this.app.vault.createFolder(folder);
+    }
+    const due = isDateStr(deadline) ? deadline : "";
+    const content = buildGoalSkeleton({
+      start,
+      deadline: due,
+      standard: normalizeSpaces(standard),
+    });
+    await this.app.vault.create(path, content);
+    await this.registerInIndex(titleFromPath(name), due);
+    new Notice(`已创建目标「${clean}」`);
+    this.refreshViews();
+    return path;
+  }
+
+  async openGoal(goal) {
+    const file = this.app.vault.getAbstractFileByPath(goal.path);
+    if (!(file instanceof TFile)) {
+      new Notice("找不到目标文件。");
+      return;
+    }
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.openFile(file);
+  }
+
+  refreshViews() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      if (leaf.view && leaf.view.requestRefresh) leaf.view.requestRefresh();
+    }
+  }
+
+  onVaultChange(path, oldPath) {
+    if (this.isRelevantPath(path) || this.isRelevantPath(oldPath)) {
+      this.refreshViews();
+    }
+  }
+}
+
+/* Exposed for tests */
+GoalMilestonePlugin.model = {
+  DEFAULT_SETTINGS,
+  STATUS_ACTIVE,
+  STATUS_DONE,
+  STATUS_DROPPED,
+  ConflictError,
+  localDate,
+  diffDays,
+  shortDate,
+  isDateStr,
+  normalizeSpaces,
+  parseFrontmatter,
+  normalizeStatus,
+  findHeadingSection,
+  parseMilestoneBody,
+  parseMilestoneLine,
+  formatMilestoneBody,
+  formatMilestoneLine,
+  lineSetMilestoneDone,
+  nextMilestoneId,
+  extractGoal,
+  sortGoals,
+  dueInfo,
+  replaceMilestoneLine,
+  insertIntoSection,
+  insertMilestone,
+  insertGoalIntoIndex,
+  sanitizeTitle,
+  goalFileName,
+  buildGoalSkeleton,
+};
+
+module.exports = GoalMilestonePlugin;

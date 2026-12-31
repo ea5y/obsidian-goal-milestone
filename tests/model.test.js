@@ -1,0 +1,328 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+
+/* Stub the Obsidian runtime so the pure model can be tested in plain Node */
+const origLoad = Module._load;
+Module._load = function (request, ...rest) {
+  if (request === "obsidian") {
+    return {
+      Plugin: class {},
+      ItemView: class {},
+      PluginSettingTab: class {},
+      Setting: class {},
+      Menu: class {},
+      Modal: class {},
+      Notice: class {},
+      TFile: class {},
+      normalizePath: (p) => p,
+      setIcon: () => {},
+    };
+  }
+  return origLoad.call(this, request, ...rest);
+};
+
+const Plugin = require("../main.js");
+const m = Plugin.model;
+
+const GOAL = `---
+类型: 短期目标
+状态: 进行中
+开始: "2027-01-01"
+截止: 2027-03-31
+---
+
+**完成标准**：新流程稳定成片，连续 3 期。
+
+## 里程碑
+
+- [ ] M1 · 2027-01-31 · 语音转写方案定稿
+- [x] M2 · 2027-02-28 · 流程走通 3 期
+- [ ] M3 · 2027-03-31 · 完成复盘
+
+## 进展与复盘
+
+- 
+`;
+
+test("parseFrontmatter: flat pairs, quotes stripped", () => {
+  const fm = m.parseFrontmatter(GOAL);
+  assert.equal(fm.data["类型"], "短期目标");
+  assert.equal(fm.data["状态"], "进行中");
+  assert.equal(fm.data["开始"], "2027-01-01");
+  assert.equal(fm.data["截止"], "2027-03-31");
+  assert.equal(fm.bodyStart, 6);
+});
+
+test("parseFrontmatter: missing or unterminated block", () => {
+  assert.deepEqual(m.parseFrontmatter("no frontmatter").data, {});
+  assert.deepEqual(m.parseFrontmatter("---\n类型: 短期目标\n").data, {});
+  assert.deepEqual(m.parseFrontmatter("").data, {});
+});
+
+test("parseMilestoneBody: id, date, text", () => {
+  assert.deepEqual(m.parseMilestoneBody("M1 · 2027-01-31 · 语音转写方案定稿"), {
+    id: "M1",
+    date: "2027-01-31",
+    text: "语音转写方案定稿",
+  });
+  assert.deepEqual(m.parseMilestoneBody("M2 · 只有文字"), { id: "M2", date: null, text: "只有文字" });
+  assert.deepEqual(m.parseMilestoneBody("m3 · 大小写归一"), { id: "M3", date: null, text: "大小写归一" });
+  assert.deepEqual(m.parseMilestoneBody("没有编号的里程碑"), {
+    id: null,
+    date: null,
+    text: "没有编号的里程碑",
+  });
+  assert.deepEqual(m.parseMilestoneBody("2027-02-01 · 日期在前"), {
+    id: null,
+    date: "2027-02-01",
+    text: "日期在前",
+  });
+  assert.deepEqual(m.parseMilestoneBody("M4 · 2027-02-01 · 中间 · 带圆点"), {
+    id: "M4",
+    date: "2027-02-01",
+    text: "中间 · 带圆点",
+  });
+});
+
+test("parseMilestoneLine / formatMilestoneLine round trip", () => {
+  const line = "- [ ] M1 · 2027-01-31 · 语音转写方案定稿";
+  const ms = m.parseMilestoneLine(line);
+  assert.equal(ms.done, false);
+  assert.equal(ms.id, "M1");
+  assert.equal(ms.date, "2027-01-31");
+  assert.equal(ms.text, "语音转写方案定稿");
+  assert.equal(m.formatMilestoneLine(ms), line);
+  assert.equal(m.parseMilestoneLine("- [x] M2 · 已完成").done, true);
+  assert.equal(m.parseMilestoneLine("- [X] M2 · 大写 X").done, true);
+  assert.equal(m.parseMilestoneLine("- 普通列表项"), null);
+  assert.equal(m.parseMilestoneLine("  - [ ] 缩进的子项"), null);
+});
+
+test("lineSetMilestoneDone: flips only the checkbox", () => {
+  const line = "- [ ] M1 · 2027-01-31 · 语音转写方案定稿  ";
+  assert.equal(m.lineSetMilestoneDone(line, true), "- [x] M1 · 2027-01-31 · 语音转写方案定稿  ");
+  assert.equal(m.lineSetMilestoneDone("- [x] M1 · x", false), "- [ ] M1 · x");
+  assert.equal(m.lineSetMilestoneDone("- [X] M1 · x", false), "- [ ] M1 · x");
+  assert.equal(m.lineSetMilestoneDone("- not a task", true), "- not a task");
+});
+
+test("extractGoal: full goal note", () => {
+  const g = m.extractGoal(GOAL, {
+    path: "06-短期目标/2027-01 自媒体流程跑通.md",
+    today: "2027-01-10",
+  });
+  assert.equal(g.title, "2027-01 自媒体流程跑通");
+  assert.equal(g.status, "进行中");
+  assert.equal(g.start, "2027-01-01");
+  assert.equal(g.deadline, "2027-03-31");
+  assert.equal(g.standard, "新流程稳定成片，连续 3 期。");
+  assert.equal(g.total, 3);
+  assert.equal(g.done, 1);
+  assert.equal(g.percent, 33);
+  assert.equal(g.daysLeft, 80);
+  assert.equal(g.archived, false);
+  assert.equal(g.milestones[0].line, 11);
+  assert.equal(g.milestones[0].id, "M1");
+  assert.equal(g.milestones[1].done, true);
+});
+
+test("extractGoal: non-goal notes are skipped", () => {
+  assert.equal(m.extractGoal("# 随便一篇笔记\n", { path: "06-短期目标/随笔.md" }), null);
+  assert.equal(m.extractGoal("# 短期目标\n\n## 进行中\n", { path: "06-短期目标/短期目标.md" }), null);
+});
+
+test("extractGoal: statuses, archived detection, missing parts", () => {
+  const done = m.extractGoal(GOAL.replace("状态: 进行中", "状态: 已达成"), {
+    path: "06-短期目标/2027-01 自媒体流程跑通.md",
+  });
+  assert.equal(done.status, "已达成");
+  assert.equal(done.archived, true);
+
+  const dropped = m.extractGoal(GOAL.replace("状态: 进行中", "状态: 放弃"), { path: "x.md" });
+  assert.equal(dropped.status, "已放弃");
+  assert.equal(dropped.archived, true);
+
+  const inArchive = m.extractGoal(GOAL, { path: "06-短期目标/归档/2027-01 自媒体流程跑通.md" });
+  assert.equal(inArchive.archived, true);
+
+  const bare = m.extractGoal("---\n类型: 短期目标\n---\n\n## 里程碑\n", { path: "a.md" });
+  assert.equal(bare.status, "进行中");
+  assert.equal(bare.deadline, null);
+  assert.equal(bare.daysLeft, null);
+  assert.equal(bare.total, 0);
+  assert.equal(bare.percent, 0);
+  assert.equal(bare.start, null);
+});
+
+test("extractGoal: custom milestone heading", () => {
+  const text = GOAL.replace("## 里程碑", "## Milestones");
+  assert.equal(m.extractGoal(text, { path: "a.md", milestoneHeading: "里程碑" }).total, 0);
+  assert.equal(m.extractGoal(text, { path: "a.md", milestoneHeading: "Milestones" }).total, 3);
+});
+
+test("dueInfo: countdown tones", () => {
+  const goal = { deadline: "2027-01-31", archived: false };
+  assert.deepEqual(m.dueInfo(goal, "2027-01-10"), { label: "还剩 21 天", tone: "normal", days: 21 });
+  assert.equal(m.dueInfo(goal, "2027-01-26").tone, "soon");
+  assert.equal(m.dueInfo(goal, "2027-01-31").label, "今天截止");
+  assert.equal(m.dueInfo(goal, "2027-02-03").label, "超期 3 天");
+  assert.equal(m.dueInfo(goal, "2027-02-03").tone, "overdue");
+  assert.equal(m.dueInfo({ deadline: "2027-01-31", archived: true }, "2027-02-03").tone, "muted");
+  assert.equal(m.dueInfo({ deadline: null }), null);
+});
+
+test("sortGoals: by deadline, no deadline last", () => {
+  const goals = [
+    { title: "b", deadline: null },
+    { title: "c", deadline: "2027-03-31" },
+    { title: "a", deadline: "2027-01-31" },
+    { title: "d", deadline: null },
+  ];
+  assert.deepEqual(
+    m.sortGoals(goals).map((g) => g.title),
+    ["a", "c", "b", "d"]
+  );
+});
+
+test("nextMilestoneId: max numeric id + 1", () => {
+  assert.equal(m.nextMilestoneId([]), "M1");
+  assert.equal(m.nextMilestoneId([{ id: "M1" }, { id: "M4" }, { id: null }]), "M5");
+  assert.equal(m.nextMilestoneId([{ id: null }]), "M1");
+});
+
+test("replaceMilestoneLine: verified line, fallback, conflict, no-op", () => {
+  const target = { line: 11, raw: "- [ ] M1 · 2027-01-31 · 语音转写方案定稿" };
+  const r = m.replaceMilestoneLine(GOAL, target, (raw) => m.lineSetMilestoneDone(raw, true));
+  assert.equal(r.changed, true);
+  assert.ok(r.content.includes("- [x] M1 · 2027-01-31 · 语音转写方案定稿"));
+  assert.equal(r.content.split(/\r?\n/).length, GOAL.split(/\r?\n/).length);
+
+  /* Stale line number but the raw line is unique in the note → still works */
+  const stale = m.replaceMilestoneLine(
+    GOAL,
+    { line: 2, raw: target.raw },
+    (raw) => m.lineSetMilestoneDone(raw, true)
+  );
+  assert.equal(stale.changed, true);
+
+  assert.throws(
+    () =>
+      m.replaceMilestoneLine(GOAL, { line: 0, raw: "- [ ] 不存在的行" }, (raw) => raw),
+    m.ConflictError
+  );
+
+  const noop = m.replaceMilestoneLine(GOAL, target, (raw) => raw);
+  assert.equal(noop.changed, false);
+  assert.equal(noop.content, GOAL);
+});
+
+test("replaceMilestoneLine: ambiguous duplicate raw lines conflict, CRLF kept", () => {
+  const dup = "- [ ] M1 · 同一条\n- [ ] 其他\n- [ ] M1 · 同一条\n";
+  assert.throws(
+    () =>
+      m.replaceMilestoneLine(
+        dup,
+        { line: 99, raw: "- [ ] M1 · 同一条" },
+        (raw) => m.lineSetMilestoneDone(raw, true)
+      ),
+    m.ConflictError
+  );
+  const crlf = GOAL.replace(/\n/g, "\r\n");
+  const r = m.replaceMilestoneLine(
+    crlf,
+    { line: 11, raw: "- [ ] M1 · 2027-01-31 · 语音转写方案定稿" },
+    (raw) => m.lineSetMilestoneDone(raw, true)
+  );
+  assert.equal(r.changed, true);
+  assert.ok(r.content.includes("\r\n"));
+  assert.ok(!/[^\r]\n/.test(r.content));
+});
+
+test("insertMilestone: after the last milestone", () => {
+  const out = m.insertMilestone(GOAL, "里程碑", "- [ ] M4 · 复盘结论落地");
+  const lines = out.split("\n");
+  const idx = lines.indexOf("- [ ] M4 · 复盘结论落地");
+  assert.equal(lines[idx - 1], "- [ ] M3 · 2027-03-31 · 完成复盘");
+  assert.equal(lines[idx + 1], "");
+  assert.equal(lines[idx + 2], "## 进展与复盘");
+  assert.ok(out.endsWith("## 进展与复盘\n\n- \n"));
+});
+
+test("insertMilestone: empty heading section keeps spacing", () => {
+  const empty = "---\n类型: 短期目标\n状态: 进行中\n---\n\n## 里程碑\n\n## 进展与复盘\n\n- \n";
+  const out = m.insertMilestone(empty, "里程碑", "- [ ] M1 · 第一个节点");
+  assert.equal(
+    out,
+    "---\n类型: 短期目标\n状态: 进行中\n---\n\n## 里程碑\n\n- [ ] M1 · 第一个节点\n\n## 进展与复盘\n\n- \n"
+  );
+});
+
+test("insertMilestone: creates the heading when missing", () => {
+  const plain = "---\n类型: 短期目标\n状态: 进行中\n---\n";
+  const out = m.insertMilestone(plain, "里程碑", "- [ ] M1 · 第一个节点");
+  assert.equal(
+    out,
+    "---\n类型: 短期目标\n状态: 进行中\n---\n\n## 里程碑\n\n- [ ] M1 · 第一个节点\n"
+  );
+});
+
+test("insertMilestone: CRLF preserved", () => {
+  const crlf = "---\r\n类型: 短期目标\r\n状态: 进行中\r\n---\r\n\r\n## 里程碑\r\n\r\n## 进展与复盘\r\n";
+  const out = m.insertMilestone(crlf, "里程碑", "- [ ] M1 · x");
+  assert.ok(out.includes("\r\n\r\n- [ ] M1 · x\r\n\r\n## 进展与复盘\r\n"));
+});
+
+test("insertGoalIntoIndex: appends under 进行中", () => {
+  const index = "# 短期目标\n\n## 进行中\n\n## 已归档\n";
+  const out = m.insertGoalIntoIndex(index, "- [[2027-01 自媒体流程跑通]] · 截止 2027-03-31");
+  assert.equal(
+    out,
+    "# 短期目标\n\n## 进行中\n\n- [[2027-01 自媒体流程跑通]] · 截止 2027-03-31\n\n## 已归档\n"
+  );
+
+  const more = m.insertGoalIntoIndex(out, "- [[2027-02 第二个目标]]");
+  assert.ok(
+    more.includes(
+      "- [[2027-01 自媒体流程跑通]] · 截止 2027-03-31\n- [[2027-02 第二个目标]]\n"
+    )
+  );
+
+  /* Missing section → untouched */
+  assert.equal(m.insertGoalIntoIndex("# 其他\n", "- [[x]]"), "# 其他\n");
+});
+
+test("buildGoalSkeleton: parses back into a valid goal", () => {
+  const text = m.buildGoalSkeleton({
+    start: "2026-12-31",
+    deadline: "2027-03-31",
+    standard: "新流程稳定成片",
+  });
+  const g = m.extractGoal(text, { path: "06-短期目标/2026-12 测试目标.md", today: "2026-12-31" });
+  assert.equal(g.status, "进行中");
+  assert.equal(g.start, "2026-12-31");
+  assert.equal(g.deadline, "2027-03-31");
+  assert.equal(g.standard, "新流程稳定成片");
+  assert.equal(g.total, 0);
+  assert.ok(text.includes("## 里程碑\n\n## 进展与复盘"));
+
+  const noDeadline = m.buildGoalSkeleton({ start: "2026-12-31" });
+  const g2 = m.extractGoal(noDeadline, { path: "a.md", today: "2026-12-31" });
+  assert.equal(g2.deadline, null);
+  assert.equal(g2.standard, "");
+});
+
+test("sanitizeTitle / goalFileName", () => {
+  assert.equal(m.sanitizeTitle(" 自媒体/流程:跑通? "), "自媒体流程跑通");
+  assert.equal(m.sanitizeTitle("a   b."), "a b");
+  assert.equal(m.goalFileName("自媒体流程跑通", "2026-12-31"), "2026-12 自媒体流程跑通.md");
+});
+
+test("shortDate / diffDays / localDate", () => {
+  assert.equal(m.shortDate("2027-01-31"), "1月31日");
+  assert.equal(m.diffDays("2026-12-31", "2027-01-01"), 1);
+  assert.equal(m.diffDays("2027-01-01", "2026-12-31"), -1);
+  assert.match(m.localDate(), /^\d{4}-\d{2}-\d{2}$/);
+});
