@@ -288,12 +288,6 @@ body .goal-menu:hover {
   gap: 2px;
 }
 
-.goal-ms-empty {
-  font-size: 0.82em;
-  color: var(--text-faint);
-  padding: 2px 0 4px;
-}
-
 .goal-ms {
   display: flex;
   align-items: flex-start;
@@ -390,6 +384,12 @@ body .goal-menu:hover {
 .goal-add-date {
   flex: 0 0 116px;
   width: 116px;
+}
+
+.goal-add-row .goal-add-date {
+  flex: 0 0 96px;
+  width: 96px;
+  padding-right: 4px;
 }
 
 .goal-add-input:focus,
@@ -1069,17 +1069,42 @@ body .goal-happy-fold-toggle:hover {
   margin-top: 4px;
 }
 
+body .goal-happy-inline-row .goal-happy-inline-btn {
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  color: var(--interactive-accent);
+  font-weight: 500;
+}
+
+body .goal-happy-inline-row .goal-happy-inline-btn:hover {
+  background: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+}
+
+/* Hint stays out of the way until the input is focused */
+.goal-happy-inline-row:focus-within + .goal-happy-inline-hint {
+  max-height: 24px;
+  padding-top: 2px;
+  opacity: 1;
+}
+
 .goal-happy-inline-hint {
-  padding: 2px 1px 0;
+  max-height: 0;
+  padding: 0 1px;
+  overflow: hidden;
   font-size: 0.72em;
   line-height: 1.5;
   color: var(--text-faint);
+  opacity: 0;
+  transition: max-height 0.16s ease, opacity 0.16s ease, padding-top 0.16s ease;
 }
 
 .goal-happy-fold-list {
   display: flex;
   flex-direction: column;
   gap: 0;
+  margin: 4px 0 2px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: var(--background-primary);
 }
 
 body .goal-happy-fold-row {
@@ -1088,8 +1113,8 @@ body .goal-happy-fold-row {
   gap: 8px;
   width: 100%;
   height: auto;
-  padding: 3px 4px;
-  margin: 0 -4px;
+  padding: 3px 2px;
+  margin: 0;
   border: none;
   border-radius: 6px;
   background: transparent;

@@ -1352,11 +1352,9 @@ class GoalView extends ItemView {
     });
 
     /* Milestones */
-    const list = card.createDiv({ cls: "goal-ms-list" });
-    if (!goal.milestones.length) {
-      list.createDiv({ cls: "goal-ms-empty", text: "在下面加第一个里程碑。" });
-    }
-    for (const ms of goal.milestones) {
+    if (goal.milestones.length) {
+      const list = card.createDiv({ cls: "goal-ms-list" });
+      for (const ms of goal.milestones) {
       const row = list.createDiv({ cls: `goal-ms${ms.done ? " is-done" : ""}` });
       const cb = row.createEl("input", {
         cls: "goal-ms-check",
@@ -1406,11 +1404,72 @@ class GoalView extends ItemView {
         toggle(cb.checked);
       });
     }
+    }
+
+    /* Add milestone row (kept inside the milestone block) */
+    const draft = this.drafts[goal.path] || (this.drafts[goal.path] = { text: "", date: "" });
+    const addRow = card.createDiv({ cls: "goal-add-row" });
+    const textInput = addRow.createEl("input", {
+      cls: "goal-add-input",
+      attr: {
+        type: "text",
+        placeholder: goal.milestones.length ? "添加里程碑…" : "添加第一个里程碑…",
+      },
+    });
+    textInput.value = draft.text;
+    textInput.addEventListener("input", () => {
+      draft.text = textInput.value;
+    });
+    const dateInput = addRow.createEl("input", {
+      cls: "goal-add-date",
+      attr: { type: "date", "aria-label": "里程碑日期（可选）" },
+    });
+    dateInput.value = draft.date;
+    dateInput.addEventListener("input", () => {
+      draft.date = dateInput.value;
+    });
+    const addBtn = addRow.createEl("button", {
+      cls: "goal-add-btn",
+      text: "添加",
+      attr: { type: "button" },
+    });
+    const submit = async () => {
+      const text = textInput.value.trim();
+      if (!text) {
+        textInput.focus();
+        return;
+      }
+      addBtn.disabled = true;
+      const ok = await this.plugin.addMilestone(goal, text, dateInput.value || "");
+      addBtn.disabled = false;
+      if (ok) {
+        draft.text = "";
+        draft.date = "";
+        await this.render();
+      }
+    };
+    addBtn.addEventListener("click", submit);
+    textInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+
+    /*「庆祝一下」区：卡片底部独立一块（折叠头 → 展开明细 → 常驻输入行） */
+    const linked = happyEntriesForGoal(happyEntries, goal);
+    const goalKey = titleFromPath(goal.path);
+    const foldOpen = !!this.expandedHappy[goal.path];
+    const celebrateDraft =
+      this.celebrate[goal.path] ||
+      (this.celebrate[goal.path] = { text: "", focus: false });
+    const p = this.prompt;
+    const promptHere = !!(p && p.goalPath === goal.path);
+    const fold = card.createDiv({ cls: "goal-happy-fold" });
 
     /*「记一笔」prompt: shown after ticking a milestone */
-    const p = this.prompt;
-    if (p && p.goalPath === goal.path) {
-      const box = card.createDiv({ cls: "goal-happy-prompt" });
+    if (promptHere) {
+      const box = fold.createDiv({ cls: "goal-happy-prompt" });
       box.createDiv({
         cls: "goal-happy-prompt-title",
         text: `达成${p.msId ? ` ${p.msId}` : ""} · 庆祝一下？`,
@@ -1475,15 +1534,6 @@ class GoalView extends ItemView {
       }
     }
 
-    /*「庆祝一下」区：输入框常驻在卡片里，直接输入回车即可 */
-    const linked = happyEntriesForGoal(happyEntries, goal);
-    const goalKey = titleFromPath(goal.path);
-    const foldOpen = !!this.expandedHappy[goal.path];
-    const celebrateDraft =
-      this.celebrate[goal.path] ||
-      (this.celebrate[goal.path] = { text: "", focus: false });
-    const promptHere = !!(p && p.goalPath === goal.path);
-    const fold = card.createDiv({ cls: "goal-happy-fold" });
     const foldHead = fold.createDiv({ cls: "goal-happy-fold-head" });
     if (linked.length) {
       const toggleBtn = foldHead.createEl("button", {
@@ -1499,7 +1549,26 @@ class GoalView extends ItemView {
         this.render();
       });
     } else {
-      foldHead.createSpan({ cls: "goal-happy-fold-empty", text: "庆祝一下 · 还没有" });
+      foldHead.createSpan({ cls: "goal-happy-fold-empty", text: "庆祝一下" });
+    }
+    if (foldOpen && linked.length) {
+      const foldList = fold.createDiv({ cls: "goal-happy-fold-list" });
+      for (const entry of linked) {
+        const line = foldList.createEl("button", {
+          cls: "goal-happy-fold-row",
+          attr: { type: "button", "aria-label": `查看「${entry.text}」` },
+        });
+        line.createSpan({
+          cls: "goal-happy-fold-date",
+          text: entry.date ? entry.date.slice(5) : "—",
+        });
+        line.createSpan({ cls: "goal-happy-fold-text", text: entry.text });
+        line.addEventListener("click", () => {
+          this.happyFilter = goalKey;
+          this.tab = "happy";
+          this.render();
+        });
+      }
     }
     if (!promptHere) {
       const celebrateRow = fold.createDiv({ cls: "goal-happy-inline-row" });
@@ -1507,7 +1576,7 @@ class GoalView extends ItemView {
         cls: "goal-add-input",
         attr: {
           type: "text",
-          placeholder: "一句话，回车即庆祝…",
+          placeholder: "一句话庆祝一下，回车即记…",
           "aria-label": "值得庆祝的事",
           "data-focus-key": `celebrate:${goal.path}`,
         },
@@ -1517,7 +1586,7 @@ class GoalView extends ItemView {
         celebrateDraft.text = celebrateInput.value;
       });
       const celebrateSaveBtn = celebrateRow.createEl("button", {
-        cls: "goal-add-btn",
+        cls: "goal-add-btn goal-happy-inline-btn",
         text: "庆祝",
         attr: { type: "button" },
       });
@@ -1549,79 +1618,13 @@ class GoalView extends ItemView {
       });
       fold.createDiv({
         cls: "goal-happy-inline-hint",
-        text: "回车即庆祝 · 默认今天 · 自动关联这个目标",
+        text: "回车即庆祝 · 今天 · 自动关联这个目标",
       });
       if (celebrateDraft.focus) {
         celebrateDraft.focus = false;
         window.setTimeout(() => celebrateInput.focus(), 0);
       }
     }
-    if (foldOpen && linked.length) {
-      const foldList = fold.createDiv({ cls: "goal-happy-fold-list" });
-      for (const entry of linked) {
-        const line = foldList.createEl("button", {
-          cls: "goal-happy-fold-row",
-          attr: { type: "button", "aria-label": `查看「${entry.text}」` },
-        });
-        line.createSpan({
-          cls: "goal-happy-fold-date",
-          text: entry.date ? entry.date.slice(5) : "—",
-        });
-        line.createSpan({ cls: "goal-happy-fold-text", text: entry.text });
-        line.addEventListener("click", () => {
-          this.happyFilter = goalKey;
-          this.tab = "happy";
-          this.render();
-        });
-      }
-    }
-
-    /* Add milestone */
-    const draft = this.drafts[goal.path] || (this.drafts[goal.path] = { text: "", date: "" });
-    const addRow = card.createDiv({ cls: "goal-add-row" });
-    const textInput = addRow.createEl("input", {
-      cls: "goal-add-input",
-      attr: { type: "text", placeholder: "添加里程碑…" },
-    });
-    textInput.value = draft.text;
-    textInput.addEventListener("input", () => {
-      draft.text = textInput.value;
-    });
-    const dateInput = addRow.createEl("input", {
-      cls: "goal-add-date",
-      attr: { type: "date", "aria-label": "里程碑日期（可选）" },
-    });
-    dateInput.value = draft.date;
-    dateInput.addEventListener("input", () => {
-      draft.date = dateInput.value;
-    });
-    const addBtn = addRow.createEl("button", {
-      cls: "goal-add-btn",
-      text: "添加",
-      attr: { type: "button" },
-    });
-    const submit = async () => {
-      const text = textInput.value.trim();
-      if (!text) {
-        textInput.focus();
-        return;
-      }
-      addBtn.disabled = true;
-      const ok = await this.plugin.addMilestone(goal, text, dateInput.value || "");
-      addBtn.disabled = false;
-      if (ok) {
-        draft.text = "";
-        draft.date = "";
-        await this.render();
-      }
-    };
-    addBtn.addEventListener("click", submit);
-    textInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        submit();
-      }
-    });
   }
 }
 
