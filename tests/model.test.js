@@ -566,3 +566,102 @@ test("replaceLineRef / removeLineRef: happy entries", () => {
     /target line not found/
   );
 });
+
+test("splitGoalTitle / renamedGoalTitle keep the month prefix", () => {
+  assert.deepEqual(m.splitGoalTitle("2027-01 2026年春节前的目标"), {
+    prefix: "2027-01",
+    name: "2026年春节前的目标",
+  });
+  assert.deepEqual(m.splitGoalTitle("2027-01 2026年春节前的目标.md"), {
+    prefix: "2027-01",
+    name: "2026年春节前的目标",
+  });
+  assert.deepEqual(m.splitGoalTitle("手动建的目标"), { prefix: "", name: "手动建的目标" });
+  assert.equal(m.renamedGoalTitle("2027-01 旧目标", "新目标"), "2027-01 新目标");
+  assert.equal(m.renamedGoalTitle("2027-01 旧目标", "2027-01 新目标"), "2027-01 新目标");
+  assert.equal(m.renamedGoalTitle("旧目标", "新:目标?"), "新目标");
+  assert.equal(m.renamedGoalTitle("2027-01 旧目标", "   "), "");
+});
+
+test("setGoalFields edits only 截止 and 完成标准", () => {
+  const src = [
+    "---",
+    "类型: 短期目标",
+    "状态: 进行中",
+    '开始: "2026-12-31"',
+    "截止: 2027-02-01",
+    "---",
+    "",
+    "**完成标准**：旧标准",
+    "",
+    "## 里程碑",
+    "",
+    "- [ ] M1 · 2027-01-20 · 节点",
+    "",
+  ].join("\n");
+  const out = m.setGoalFields(src, { deadline: "2027-03-15", standard: " 新   标准 " });
+  assert.equal(
+    out,
+    [
+      "---",
+      "类型: 短期目标",
+      "状态: 进行中",
+      '开始: "2026-12-31"',
+      "截止: 2027-03-15",
+      "---",
+      "",
+      "**完成标准**：新 标准",
+      "",
+      "## 里程碑",
+      "",
+      "- [ ] M1 · 2027-01-20 · 节点",
+      "",
+    ].join("\n")
+  );
+  /* clearing both keeps keys/lines but empties values */
+  const cleared = m.setGoalFields(src, { deadline: "", standard: "" });
+  assert.ok(cleared.includes("截止:\n"));
+  assert.ok(cleared.includes("**完成标准**：\n"));
+  /* invalid deadline falls back to empty */
+  const bad = m.setGoalFields(src, { deadline: "2027/02/01", standard: "x" });
+  assert.ok(bad.includes("截止:\n"));
+  /* missing 截止 line is added inside frontmatter; missing 完成标准 added after it */
+  const bare = "---\n类型: 短期目标\n状态: 进行中\n---\n\n## 里程碑\n";
+  const filled = m.setGoalFields(bare, { deadline: "2027-02-02", standard: "标准" });
+  assert.equal(
+    filled,
+    "---\n类型: 短期目标\n状态: 进行中\n截止: 2027-02-02\n---\n\n**完成标准**：标准\n\n## 里程碑\n"
+  );
+  /* CRLF preserved */
+  const crlf = src.replace(/\n/g, "\r\n");
+  assert.ok(m.setGoalFields(crlf, { deadline: "2027-04-01", standard: "x" }).includes("\r\n截止: 2027-04-01\r\n"));
+});
+
+test("updateGoalInIndex rewrites link + deadline in place", () => {
+  const idx = [
+    "# 短期目标",
+    "",
+    "## 进行中",
+    "",
+    "- [[2027-01 旧目标]] · 截止 2027-02-01",
+    "- [[2027-01 别的目标]] · 截止 2027-05-01",
+    "",
+    "## 已归档",
+    "",
+  ].join("\n");
+  const renamed = m.updateGoalInIndex(idx, "2027-01 旧目标", "2027-01 新目标", "2027-03-15");
+  assert.ok(renamed.includes("- [[2027-01 新目标]] · 截止 2027-03-15\n"));
+  assert.ok(renamed.includes("- [[2027-01 别的目标]] · 截止 2027-05-01\n"));
+  assert.ok(!renamed.includes("旧目标"));
+
+  /* deadline cleared → suffix removed; works when Obsidian already updated the link */
+  const alreadyRenamed = idx.replace("2027-01 旧目标", "2027-01 新目标");
+  const cleared = m.updateGoalInIndex(alreadyRenamed, "2027-01 旧目标", "2027-01 新目标", "");
+  assert.ok(cleared.includes("- [[2027-01 新目标]]\n"));
+
+  /* no matching link → untouched */
+  assert.equal(m.updateGoalInIndex(idx, "不存在", "新", "2027-01-01"), idx);
+  /* multi-link line is left alone */
+  const multi = "- [[2027-01 旧目标]] [[其他]]\n";
+  assert.equal(m.updateGoalInIndex(multi, "2027-01 旧目标", "2027-01 新目标", ""), multi);
+});

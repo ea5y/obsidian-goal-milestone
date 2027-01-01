@@ -627,6 +627,102 @@ function goalFileName(title, startDate) {
   return `${month} ${title}.md`;
 }
 
+/* "2027-01 2026年春节前的目标" → { prefix: "2027-01", name: "2026年春节前的目标" } */
+function splitGoalTitle(title) {
+  const t = titleFromPath(String(title || "").trim());
+  const m = t.match(/^(\d{4}-\d{2})[ \t]+(.+)$/);
+  return m ? { prefix: m[1], name: m[2].trim() } : { prefix: "", name: t };
+}
+
+/* New file basename after renaming: keep the month prefix the goal was created with */
+function renamedGoalTitle(oldTitle, newName) {
+  const { prefix } = splitGoalTitle(oldTitle);
+  let clean = sanitizeTitle(newName);
+  if (prefix && clean.startsWith(`${prefix} `)) clean = sanitizeTitle(clean.slice(prefix.length));
+  if (!clean) return "";
+  return prefix ? `${prefix} ${clean}` : clean;
+}
+
+/* In-place edit of a goal note: only 截止 (frontmatter) and **完成标准** change;
+ * status, milestones, body and line endings stay untouched. */
+function setGoalFields(content, { deadline = "", standard = "" } = {}) {
+  const raw = String(content || "");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const lines = raw.split(/\r?\n/);
+  const due = isDateStr(deadline) ? deadline : "";
+  const std = normalizeSpaces(standard);
+
+  /* Frontmatter: rewrite 截止 in place, or append it before the closing --- */
+  if (lines.length && lines[0].trim() === "---") {
+    let fmEnd = -1;
+    for (let i = 1; i < lines.length; i++) {
+      if (lines[i].trim() === "---") {
+        fmEnd = i;
+        break;
+      }
+    }
+    if (fmEnd > 0) {
+      let found = false;
+      for (let i = 1; i < fmEnd; i++) {
+        if (/^\s*截止\s*:/.test(lines[i])) {
+          lines[i] = due ? `截止: ${due}` : "截止:";
+          found = true;
+          break;
+        }
+      }
+      if (!found) lines.splice(fmEnd, 0, due ? `截止: ${due}` : "截止:");
+    }
+  }
+
+  /* 完成标准: rewrite the existing line, or add one right under the frontmatter */
+  const stdRe = /^\*\*完成标准\*\*[ \t]*[：:]/;
+  const stdLine = std ? `**完成标准**：${std}` : "**完成标准**：";
+  const stdIdx = lines.findIndex((l) => stdRe.test(l));
+  if (stdIdx >= 0) {
+    lines[stdIdx] = stdLine;
+  } else {
+    let bodyStart = 0;
+    if (lines.length && lines[0].trim() === "---") {
+      for (let i = 1; i < lines.length; i++) {
+        if (lines[i].trim() === "---") {
+          bodyStart = i + 1;
+          break;
+        }
+      }
+    }
+    if (bodyStart > 0) lines.splice(bodyStart, 0, "", stdLine);
+    else lines.splice(0, 0, stdLine, "");
+  }
+  return lines.join(eol);
+}
+
+/* Rewrite the index bullet that links to a goal: new link target + new deadline */
+function updateGoalInIndex(content, oldTitle, newTitle, deadline = "") {
+  const text = String(content || "");
+  const oldT = titleFromPath(oldTitle);
+  const newT = titleFromPath(newTitle) || oldT;
+  if (!oldT || !newT) return text;
+  const due = isDateStr(deadline) ? deadline : "";
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  let changed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const links = [];
+    const re = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+    let m;
+    while ((m = re.exec(line))) links.push(titleFromPath(m[1].trim()));
+    if (!links.length) continue;
+    if (!links.some((t) => t === oldT || t === newT)) continue;
+    /* Leave lines mentioning several notes alone unless they are a plain bullet */
+    const bullet = line.match(/^(\s*[-*]\s+)/);
+    if (!bullet || links.length > 1) continue;
+    lines[i] = `${bullet[1]}[[${newT}]]${due ? ` · 截止 ${due}` : ""}`;
+    changed = true;
+  }
+  return changed ? lines.join(eol) : text;
+}
+
 function buildGoalSkeleton({ start = localDate(), deadline = "", standard = "" } = {}) {
   const std = normalizeSpaces(standard);
   return [
@@ -736,6 +832,115 @@ class NewGoalModal extends Modal {
 
     cancelBtn.addEventListener("click", () => this.close());
     createBtn.addEventListener("click", submit);
+    nameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+    window.setTimeout(() => nameInput.focus(), 0);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+/* ── Edit goal modal ── */
+
+class EditGoalModal extends Modal {
+  constructor(app, plugin, goal) {
+    super(app);
+    this.plugin = plugin;
+    this.goal = goal;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    const { goal } = this;
+    contentEl.empty();
+    contentEl.addClass("goal-modal");
+    contentEl.createEl("h2", { text: "编辑目标" });
+
+    const { prefix, name } = splitGoalTitle(goal.title || titleFromPath(goal.path));
+
+    const nameField = contentEl.createDiv({ cls: "goal-modal-field" });
+    nameField.createEl("label", {
+      text: "目标名称（写结果，不写动作）",
+      attr: { for: "goal-edit-title" },
+    });
+    const nameInput = nameField.createEl("input", {
+      cls: "goal-modal-input",
+      attr: { id: "goal-edit-title", type: "text", placeholder: "例如：自媒体流程跑通" },
+    });
+    nameInput.value = name;
+    nameField.createDiv({
+      cls: "goal-modal-hint",
+      text: prefix
+        ? `文件名保留「${prefix} 」前缀；改名会同步更新索引与双链。`
+        : "改名会同步更新索引与双链。",
+    });
+
+    const deadlineField = contentEl.createDiv({ cls: "goal-modal-field" });
+    deadlineField.createEl("label", {
+      text: "截止日期（可选）",
+      attr: { for: "goal-edit-deadline" },
+    });
+    const deadlineInput = deadlineField.createEl("input", {
+      cls: "goal-modal-input",
+      attr: { id: "goal-edit-deadline", type: "date" },
+    });
+    deadlineInput.value = goal.deadline || "";
+
+    const standardField = contentEl.createDiv({ cls: "goal-modal-field" });
+    standardField.createEl("label", {
+      text: "完成标准（可选）",
+      attr: { for: "goal-edit-standard" },
+    });
+    const standardInput = standardField.createEl("textarea", {
+      cls: "goal-modal-textarea",
+      attr: { id: "goal-edit-standard", placeholder: "写到什么程度算达成" },
+    });
+    standardInput.value = goal.standard || "";
+
+    const errorEl = contentEl.createDiv({ cls: "goal-form-error" });
+    const actions = contentEl.createDiv({ cls: "goal-modal-actions" });
+    const cancelBtn = actions.createEl("button", {
+      cls: "goal-modal-btn",
+      text: "取消",
+      attr: { type: "button" },
+    });
+    const saveBtn = actions.createEl("button", {
+      cls: "goal-modal-btn is-primary",
+      text: "保存",
+      attr: { type: "button" },
+    });
+
+    const submit = async () => {
+      const nextName = nameInput.value.trim();
+      if (!sanitizeTitle(nextName)) {
+        errorEl.setText("请填写目标名称。");
+        nameInput.focus();
+        return;
+      }
+      errorEl.setText("");
+      saveBtn.disabled = true;
+      let ok = false;
+      try {
+        ok = await this.plugin.updateGoal(goal, {
+          name: nextName,
+          deadline: deadlineInput.value,
+          standard: standardInput.value,
+        });
+      } catch (err) {
+        errorEl.setText(`保存失败：${err && err.message ? err.message : err}`);
+      }
+      saveBtn.disabled = false;
+      if (ok) this.close();
+    };
+
+    cancelBtn.addEventListener("click", () => this.close());
+    saveBtn.addEventListener("click", submit);
     nameInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -1316,6 +1521,12 @@ class GoalView extends ItemView {
     menuBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const menu = new Menu();
+      menu.addItem((item) =>
+        item
+          .setTitle("编辑目标…")
+          .setIcon("pencil")
+          .onClick(() => new EditGoalModal(this.app, this.plugin, goal).open())
+      );
       menu.addItem((item) =>
         item
           .setTitle("打开目标文件")
@@ -2072,6 +2283,69 @@ class GoalMilestonePlugin extends Plugin {
     return path;
   }
 
+  /* Edit an existing goal in place: name (file rename), deadline, standard */
+  async updateGoal(goal, { name = "", deadline = "", standard = "" } = {}) {
+    const file = this.app.vault.getAbstractFileByPath(goal.path);
+    if (!(file instanceof TFile)) {
+      new Notice("找不到目标文件，已刷新。");
+      this.refreshViews();
+      return false;
+    }
+    const cleanName = sanitizeTitle(name);
+    if (!cleanName) return false;
+    const due = isDateStr(deadline) ? deadline : "";
+    const std = normalizeSpaces(standard);
+
+    const oldTitle = titleFromPath(goal.path);
+    const newTitle = renamedGoalTitle(oldTitle, cleanName);
+    const willRename = !!newTitle && newTitle !== oldTitle;
+    const dir = goal.path.includes("/") ? goal.path.slice(0, goal.path.lastIndexOf("/")) : "";
+    const candidate = willRename
+      ? normalizePath(dir ? `${dir}/${newTitle}.md` : `${newTitle}.md`)
+      : goal.path;
+    if (willRename && this.app.vault.getAbstractFileByPath(candidate)) {
+      new Notice(`已存在同名目标：${newTitle}.md`);
+      return false;
+    }
+
+    /* 1. Rewrite 截止 + 完成标准, leaving the rest of the note untouched */
+    await this.app.vault.process(file, (content) =>
+      setGoalFields(content, { deadline: due, standard: std })
+    );
+
+    /* 2. Rename the note when the name changed (keeps the month prefix) */
+    let finalTitle = oldTitle;
+    if (willRename) {
+      try {
+        if (this.app.fileManager && typeof this.app.fileManager.renameFile === "function") {
+          await this.app.fileManager.renameFile(file, candidate);
+        } else {
+          await this.app.vault.rename(file, candidate);
+        }
+        finalTitle = newTitle;
+      } catch (err) {
+        new Notice(`重命名失败：${err && err.message ? err.message : err}`);
+        this.refreshViews();
+        return false;
+      }
+    }
+
+    /* 3. Keep the index bullet in sync (new link target + new deadline) */
+    const idx = this.app.vault.getAbstractFileByPath(this.indexFilePath());
+    if (idx instanceof TFile) {
+      try {
+        await this.app.vault.process(idx, (content) =>
+          updateGoalInIndex(content, oldTitle, finalTitle, due)
+        );
+      } catch (err) {
+        /* The index is a convenience; never block editing on it */
+      }
+    }
+    new Notice(`已更新目标「${finalTitle}」`);
+    this.refreshViews();
+    return true;
+  }
+
   /* Delete a goal: drop its index line, then trash the note (recoverable) */
   async deleteGoal(goal) {
     const file = this.app.vault.getAbstractFileByPath(goal.path);
@@ -2177,6 +2451,10 @@ GoalMilestonePlugin.model = {
   goalColorVar,
   sanitizeTitle,
   goalFileName,
+  splitGoalTitle,
+  renamedGoalTitle,
+  setGoalFields,
+  updateGoalInIndex,
   buildGoalSkeleton,
 };
 

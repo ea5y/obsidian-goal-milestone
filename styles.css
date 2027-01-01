@@ -433,6 +433,12 @@ body .goal-add-btn:disabled {
   color: var(--text-muted);
 }
 
+.goal-modal-hint {
+  font-size: 0.76em;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
 .goal-modal-input,
 .goal-modal-textarea {
   width: 100%;
