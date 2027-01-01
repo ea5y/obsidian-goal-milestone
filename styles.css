@@ -1018,8 +1018,9 @@ body .goal-happy-fold-toggle {
   flex: 1;
   min-width: 0;
   height: auto;
+  justify-content: flex-start;
   padding: 2px 4px;
-  margin-left: -4px;
+  margin-left: 0;
   border: none;
   border-radius: 6px;
   background: transparent;
